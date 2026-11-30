@@ -27,6 +27,7 @@ defmodule HamacaWeb.ConnCase do
           start_capacity!: 0,
           start_engine!: 0,
           start_engine!: 1,
+          await_engine_boot!: 0,
           restart_engine!: 0,
           restart_engine!: 1,
           refuse_run_server_starts!: 0,

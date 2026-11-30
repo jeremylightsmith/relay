@@ -36,6 +36,16 @@ defmodule Storybook.Components.CoreComponents.ReportModal do
         id: :sent,
         description: "The confirmation after sending",
         attributes: %{target: @idea, step: :sent, form: form("spam"), sla_hours: 24}
+      },
+      %Variation{
+        id: :sent_owner_also_block,
+        description: "The board owner's confirmation (RE523, state 4): no hidden-for-you line, plus Also block",
+        attributes: %{
+          target: Map.put(@idea, :block_name, "Dana V."),
+          step: :sent,
+          form: form("spam"),
+          sla_hours: 24
+        }
       }
     ]
   end

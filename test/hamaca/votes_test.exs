@@ -2,6 +2,7 @@ defmodule Hamaca.VotesTest do
   use Hamaca.DataCase, async: true
 
   alias Hamaca.Events
+  alias Hamaca.Moderation
   alias Hamaca.Votes
 
   describe "toggle_vote/2" do
@@ -26,6 +27,45 @@ defmodule Hamaca.VotesTest do
       Votes.toggle_vote(user, card)
       assert_receive {:vote_changed, card_id}
       assert card_id == card.id
+    end
+  end
+
+  describe "toggle_vote/2 for a poster the board owner blocked" do
+    setup do
+      o = insert(:user)
+      board = insert(:board, owner: o, public_enabled: true)
+      stage = insert(:stage, board: board, category: :unstarted)
+      s = insert(:user)
+      idea_s = insert(:card, stage: stage, posted_by_user_id: s.id)
+      plain = insert(:card, stage: stage)
+
+      %{o: o, board: board, s: s, idea_s: idea_s, plain: plain}
+    end
+
+    test "16. answers {:error, :blocked}, touches no vote and broadcasts nothing",
+         %{o: o, board: board, s: s, idea_s: idea_s, plain: plain} do
+      {:ok, _} = Moderation.block(board, o, idea_s)
+      before = Votes.count(plain.id)
+      Events.subscribe(board.id)
+
+      assert {:error, :blocked} = Votes.toggle_vote(s, plain)
+      assert Votes.count(plain.id) == before
+      refute_receive {:vote_changed, _}
+    end
+
+    test "16. the block is per board: a card on another board still takes the vote",
+         %{o: o, board: board, s: s, idea_s: idea_s} do
+      {:ok, _} = Moderation.block(board, o, idea_s)
+      elsewhere = insert(:card)
+
+      assert {:ok, :added} = Votes.toggle_vote(s, elsewhere)
+    end
+
+    test "17. a vote cast before the block stays counted", %{o: o, board: board, s: s, idea_s: idea_s, plain: plain} do
+      {:ok, :added} = Votes.toggle_vote(s, plain)
+      {:ok, _} = Moderation.block(board, o, idea_s)
+
+      assert Votes.count(plain.id) == 1
     end
   end
 

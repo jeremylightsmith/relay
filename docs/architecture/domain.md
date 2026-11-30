@@ -624,8 +624,8 @@ sharing behavior.
   listing exactly as it was**), `./hamaca search`, and the board header's results popover.
 - **Members** — board membership; who can see and act on a board. `member_user_id?/2` is the
   one membership query (also the card-owner rule `Hamaca.Cards` enforces).
-- **Moderation** (`Hamaca.Moderation`, RE510) — content reports, auto-hide, the operator's admin
-  actions and Hamaca-wide suspension (Apple Guideline 1.2). `report/3` records a signed-in
+- **Moderation** (`Hamaca.Moderation`, RE510, RE523) — content reports, auto-hide, the operator's
+  admin actions, Hamaca-wide suspension, and the board owner's Hide and Block (Apple Guideline 1.2). `report/3` records a signed-in
   user's report of a live public-board idea (`{:card, id}`, not their own) or another human's
   comment on a board they belong to (`{:comment, id}`); a repeat by the same person answers the
   existing row. Inside one transaction that locks the target row (`FOR UPDATE`), once
@@ -644,7 +644,27 @@ sharing behavior.
   author's content as hidden, so no rows are mass-updated. The policy numbers —
   `auto_hide_threshold/0`, `response_sla_hours/0` (24), `due_soon_hours/0` (6) — and the 140-char
   `excerpt/1` live only here. It reads `Schemas.*` directly and may not depend on `Hamaca.Boards`
-  (Boards depends on it) nor `Hamaca.Billing`.
+  (Boards depends on it), `Hamaca.Cards` or `Hamaca.Votes` (both depend on it), nor
+  `Hamaca.Billing`.
+  **Owner Hide and Block (RE523):** the board owner (`boards.owner_id`, else `:not_owner`)
+  hides a card on their board from the public board with `hide_from_public/3`
+  (`hidden_reason: :owner`; `:already_hidden` when hidden for any reason) and shows it again with
+  `show_on_public/3` (only an `:owner` hide, else `:not_owner_hidden` — a moderation hide is the
+  operator's); `public_visibility/1` reads a card as `:visible` / `:owner_hidden` /
+  `:moderation_hidden`. A reported owner-hidden card's admin row reads status `:owner_hidden`.
+  `block/3` blocks a card's poster on that board (a `Schemas.BoardBlock` row; idempotent, a repeat
+  answers the existing block) when the card is on the board and `blockable_poster?/3` allows it,
+  else `:not_blockable`; `unblock/3` removes it (`:ok` when there was none). `blockable_poster?/3`
+  is the ONE, pure blockability rule — the card has a `posted_by_user_id` that is neither the
+  owner nor among the member user ids the caller passes — and `blockable_poster_ids/2` applies it
+  to a list of cards (members loaded once, the already-blocked dropped). `blocked?/2` (a board or
+  its id; `nil` is never blocked), `blocked_user_ids/1` and `list_blocks/1` (newest first, `user`
+  and `source_card` preloaded) read blocks. **Blocks are derived at read time**: `Hamaca.Cards.post_public_idea/3`
+  and `Hamaca.Votes.toggle_vote/2` answer `{:error, :blocked}` for a blocked person (checked first;
+  no vote row is touched and nothing is broadcast; past votes stay counted), and
+  `Boards.list_public_cards/1` pipes through the composable `exclude_blocked_posters/2` (cards with
+  no poster stay), so no card row changes and Unblock restores everything. Moderation broadcasts
+  nothing for Hide or Block.
   The operator works the queue at **`/admin/reports`** (`HamacaWeb.Admin.ReportsLive`, in the
   `:admin` live_session): an Open tab (`list_open/0`, with a due-in countdown against
   `response_sla_hours/0`, warning-styled within `due_soon_hours/0`) and a Resolved tab
@@ -664,6 +684,18 @@ sharing behavior.
   menu and the `open_report` check, fetched through `Activity.get_conversation_comment/2`), which
   then collapses for the reporter the same way; a comment `hidden_for_everyone?/1` renders only
   "Hidden by Hamaca moderation.", its body and images never sent to the client.
+  **Web, owner moderation (RE523):** the board owner's ⋯ on `PublicBoardLive` adds "Hide from
+  public board" (`hide_from_public`) on every idea and "Block <name>" (`confirm_block`) on an idea
+  whose poster is in `blockable_poster_ids/2`. Block asks first in `block_confirm_modal/1`
+  (`cancel_block` / `block_poster`), whose one `block_target` assign is owned by
+  `HamacaWeb.BlockFlow`. `BlockFlow.poster_name/1` is the one rule for naming a poster (the
+  name, else the email). The owner's meta line reads "posted by <name>". When the owner reports a
+  blockable stranger's idea, `ReportFlow`'s target carries `block_name`, and the sent step
+  becomes the `finish_report` form with an unchecked "Also block"
+  (`ReportFlow.also_block_target_id/2`). `ReportFlow.submit/3` collapses an item only when its
+  kind is the flow's `report_kind`. A blocked visitor sees "You can't post or vote on this board."
+  instead of "Post an idea", with static vote counts. A vote or post refused as `:blocked`
+  mid-session turns that state on.
 - **Presence** (`Hamaca.Presence`) — who is looking at a board's **story map** right now, and
   where their pointer is (RE257); the app's first `Phoenix.Presence` context, supervised
   directly after `Phoenix.PubSub`. Two board-scoped topics it owns outright:
@@ -1777,6 +1809,9 @@ erDiagram
     User ||--o{ ContentReport : "reports (RE510)"
     Card ||--o{ ContentReport : "reported idea"
     Comment ||--o{ ContentReport : "reported comment"
+    Board ||--o{ BoardBlock : "owner's blocks (RE523)"
+    User ||--o{ BoardBlock : "blocked"
+    Card |o--o{ BoardBlock : "blocked from"
 ```
 
 A `Harness` is an agent CLI (command template + closed `models` list) and an `Agent` is a named
@@ -1809,9 +1844,17 @@ resolution fields are written only by the admin actions: `resolution`
 `resolved_at` (the batch stamp; partial index on `resolved_at IS NULL` for the open queue) and
 `prior_hidden_reason` (the item's `hidden_reason` just before, so Undo can restore it).
 `cards` and `comments` each carry `hidden_at` + `hidden_reason` (typed by
-`ContentReport.hidden_reasons/0`: `:auto_reports` / `:admin`), and `users` carries
-`suspended_at` + `suspended_by_id` (nilified), read only through `Schemas.User.suspended?/1`.
-None of them is ever cast.
+`ContentReport.hidden_reasons/0`: `:auto_reports` / `:admin` / `:owner` — the last the board
+owner's Hide from public board, RE523; the column is a string, so the value needed no migration),
+and `users` carries `suspended_at` + `suspended_by_id` (nilified), read only through
+`Schemas.User.suspended?/1`. None of them is ever cast.
+
+A `BoardBlock` (`board_blocks`, owned by `Hamaca.Moderation`, RE523) is a board owner's block of
+one person who posted through the public board: `board_id` and `user_id` (both cascade on delete,
+not null), `blocked_by_id` (the owner; nilified) and `source_card_id` (the card it was blocked
+from; nilified, so a deleted card leaves the block), with `inserted_at` only. One block per person
+per board: the unique index `board_blocks_board_user` on `(board_id, user_id)`, plus an index on
+`user_id`. Nothing is cast — `Moderation.block/3` sets every field.
 
 A `BoardSetupStep` (`board_setup_steps`, owned by `Hamaca.Setup`, RE443) is one step of a board's
 setup checklist — or, with `machine_id` set (RE446), of one connected machine's: the board's own

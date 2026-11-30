@@ -7,7 +7,9 @@ defmodule HamacaWeb.ReportFlow do
   `reported_placeholder/1` from the assigns this module owns:
 
     * `report_kind` — the one kind this LiveView reports
-    * `report_target` — `%{kind, id, quote}` while the modal is open, else `nil`
+    * `report_target` — `%{kind, id, quote}` while the modal is open, else `nil`; an idea the board
+      owner may block the poster of also carries `block_name` (RE523), which adds "Also block" to
+      the sent step
     * `report_step` — `:form` or `:sent`
     * `report_form` — the `report` form
     * `reported_ids` — what the viewer reported (`Hamaca.Moderation.hidden_for_reporter_ids/2`),
@@ -28,7 +30,12 @@ defmodule HamacaWeb.ReportFlow do
 
   @kinds [:card, :comment]
 
-  @type target :: %{kind: :card | :comment, id: integer(), quote: String.t()}
+  @type target :: %{
+          required(:kind) => :card | :comment,
+          required(:id) => integer(),
+          required(:quote) => String.t(),
+          optional(:block_name) => String.t()
+        }
 
   @doc "Assigns the flow's initial state for a LiveView that reports `kind`."
   @spec init(Socket.t(), :card | :comment) :: Socket.t()
@@ -67,7 +74,8 @@ defmodule HamacaWeb.ReportFlow do
 
   @doc """
   Records `user`'s report of the open target. A fresh or repeat report moves to the `:sent`
-  step and collapses the item for the viewer; an invalid one keeps the form with its errors; a
+  step and collapses the item for the viewer (only when it is this flow's `report_kind`, so a
+  card reported from the drawer's comment flow never collapses an unrelated comment); an invalid one keeps the form with its errors; a
   refused one closes the modal with an error flash.
   """
   @spec submit(Socket.t(), Schemas.User.t(), map()) :: {:ok, Socket.t()} | {:error, Socket.t()}
@@ -77,7 +85,7 @@ defmodule HamacaWeb.ReportFlow do
         {:ok,
          socket
          |> assign(:report_step, :sent)
-         |> assign(:reported_ids, MapSet.put(socket.assigns.reported_ids, id))}
+         |> collapse_reported(kind, id)}
 
       {:error, %Ecto.Changeset{} = changeset} ->
         {:error, assign(socket, :report_form, to_form(changeset, as: :report, action: :validate))}
@@ -88,6 +96,19 @@ defmodule HamacaWeb.ReportFlow do
   end
 
   def submit(%Socket{} = socket, _user, _params), do: {:error, socket}
+
+  @doc """
+  The card whose poster the owner chose to "Also block" on the sent step: the open target's id
+  when `params["also_block"] == "true"` and the target is a `:card` carrying a `block_name`,
+  else `nil`. The caller re-authorizes the card; `Hamaca.Moderation.block/3` re-checks.
+  """
+  @spec also_block_target_id(Socket.t(), map()) :: integer() | nil
+  def also_block_target_id(%Socket{assigns: %{report_target: %{kind: :card, id: id, block_name: name}}}, %{
+        "also_block" => "true"
+      })
+      when is_binary(name), do: id
+
+  def also_block_target_id(%Socket{}, _params), do: nil
 
   @doc "Closes the modal and resets it to an empty form."
   @spec close(Socket.t()) :: Socket.t()
@@ -123,6 +144,11 @@ defmodule HamacaWeb.ReportFlow do
   def collapsed?(%{reported_ids: reported, shown_reported_ids: shown}, id) do
     MapSet.member?(reported, id) and not MapSet.member?(shown, id)
   end
+
+  defp collapse_reported(%Socket{assigns: %{report_kind: kind}} = socket, kind, id),
+    do: assign(socket, :reported_ids, MapSet.put(socket.assigns.reported_ids, id))
+
+  defp collapse_reported(%Socket{} = socket, _other_kind, _id), do: socket
 
   defp blank_form, do: to_form(%{"reason" => "", "note" => ""}, as: :report)
 

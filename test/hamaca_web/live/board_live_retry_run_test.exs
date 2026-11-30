@@ -17,6 +17,7 @@ defmodule HamacaWeb.BoardLiveRetryRunTest do
     stage = Enum.find(board.stages, &(&1.name == "Next up"))
     {:ok, card} = Cards.create_card(stage, %{title: "Retry from the board"})
     start_engine!()
+    await_engine_boot!()
     %{board: board, flow: flow, card: card}
   end
 

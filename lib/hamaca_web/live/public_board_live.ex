@@ -51,6 +51,15 @@ defmodule HamacaWeb.PublicBoardLive do
   them into `reported_placeholder/1` until they choose "Show anyway" (this session only); one
   hidden for everyone is already left out by `Boards.list_public_cards/1`. `?idea=<id>` opens
   that idea's detail modal when it is one of the board's current public cards.
+
+  Owner moderation (RE523): the board owner's ⋯ adds "Hide from public board" on every idea
+  (`Hamaca.Moderation.hide_from_public/3`) and "Block <name>" on an idea whose poster is a
+  blockable stranger (`@blockable_poster_ids`); Block asks first through `HamacaWeb.BlockFlow`'s
+  `block_confirm_modal/1`. The owner's meta line adds "posted by <name>", and after reporting a
+  blockable stranger's idea the sent step offers "Also block" (`"finish_report"`). A blocked
+  visitor (`@viewer_blocked?`) sees an honest notice, no "Post an idea" and static vote counts; a
+  vote or post refused mid-session as `:blocked` just turns that state on. No event announces a
+  block, so other open views catch up on their next card or vote event.
   """
 
   use HamacaWeb, :live_view
@@ -58,7 +67,9 @@ defmodule HamacaWeb.PublicBoardLive do
   alias Hamaca.Boards
   alias Hamaca.Cards
   alias Hamaca.Events
+  alias Hamaca.Moderation
   alias Hamaca.Votes
+  alias HamacaWeb.BlockFlow
   alias HamacaWeb.ReportFlow
   alias Schemas.Board
   alias Schemas.Stage
@@ -107,7 +118,7 @@ defmodule HamacaWeb.PublicBoardLive do
             </button>
           </div>
           <button
-            :if={@board.public_intake_stage_id}
+            :if={@board.public_intake_stage_id && !@viewer_blocked?}
             type="button"
             id="open-composer"
             phx-click="open_composer"
@@ -116,6 +127,14 @@ defmodule HamacaWeb.PublicBoardLive do
             <span aria-hidden="true">＋</span>Post an idea
           </button>
         </div>
+      </div>
+      <div
+        :if={@viewer_blocked?}
+        id="public-blocked-notice"
+        role="status"
+        class="alert alert-soft mt-3 text-sm"
+      >
+        <span aria-hidden="true">⊘</span><span>You can't post or vote on this board.</span>
       </div>
 
       <div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -156,10 +175,22 @@ defmodule HamacaWeb.PublicBoardLive do
                     {card.title}
                   </p>
                   <.overflow_menu
-                    :if={!own_card?(@current_user, card)}
+                    :if={@board_owner? || !own_card?(@current_user, card)}
                     id={"public-card-menu-#{card.id}"}
                   >
-                    <li>
+                    <li :if={@board_owner?}>
+                      <button
+                        id={"public-card-hide-#{card.id}"}
+                        type="button"
+                        role="menuitem"
+                        phx-click="hide_from_public"
+                        phx-value-id={card.id}
+                        class="gap-2"
+                      >
+                        <span aria-hidden="true">◌</span>Hide from public board
+                      </button>
+                    </li>
+                    <li :if={!own_card?(@current_user, card)}>
                       <button
                         id={"public-card-report-#{card.id}"}
                         type="button"
@@ -170,6 +201,23 @@ defmodule HamacaWeb.PublicBoardLive do
                         class="gap-2"
                       >
                         <span aria-hidden="true">⚑</span>Report this idea
+                      </button>
+                    </li>
+                    <li
+                      :if={blockable_poster?(@blockable_poster_ids, card)}
+                      class="mt-1 border-t border-base-300 pt-1"
+                    >
+                      <button
+                        id={"public-card-block-#{card.id}"}
+                        type="button"
+                        role="menuitem"
+                        phx-click="confirm_block"
+                        phx-value-id={card.id}
+                        class="gap-2 text-warning"
+                      >
+                        <span aria-hidden="true">⊘</span>Block {BlockFlow.poster_name(
+                          card.posted_by_user
+                        )}
                       </button>
                     </li>
                   </.overflow_menu>
@@ -185,7 +233,10 @@ defmodule HamacaWeb.PublicBoardLive do
                   </p>
                   <div class="mt-2 flex items-center gap-2">
                     <span class="text-[11px] text-base-content/40">
-                      {relative_age(card.inserted_at)}
+                      {relative_age(card.inserted_at)}<span
+                        :if={@board_owner? && card.posted_by_user}
+                        id={"public-card-poster-#{card.id}"}
+                      > · posted by {BlockFlow.poster_name(card.posted_by_user)}</span>
                     </span>
                     <span
                       :if={MapSet.member?(@voted_ids, card.id)}
@@ -201,15 +252,25 @@ defmodule HamacaWeb.PublicBoardLive do
                     </span>
                   </div>
                 </div>
-                <.support_badge
-                  id={"public-vote-#{card.id}"}
-                  count={Map.get(@vote_counts, card.id, 0)}
-                  voted={MapSet.member?(@voted_ids, card.id)}
-                  phx-click="vote"
-                  phx-value-id={card.id}
-                  data-vote-count={Map.get(@vote_counts, card.id, 0)}
-                  class="mt-2"
-                />
+                <%= if @viewer_blocked? do %>
+                  <.support_badge
+                    id={"public-vote-#{card.id}"}
+                    variant={:outlined}
+                    count={Map.get(@vote_counts, card.id, 0)}
+                    data-vote-count={Map.get(@vote_counts, card.id, 0)}
+                    class="mt-2"
+                  />
+                <% else %>
+                  <.support_badge
+                    id={"public-vote-#{card.id}"}
+                    count={Map.get(@vote_counts, card.id, 0)}
+                    voted={MapSet.member?(@voted_ids, card.id)}
+                    phx-click="vote"
+                    phx-value-id={card.id}
+                    data-vote-count={Map.get(@vote_counts, card.id, 0)}
+                    class="mt-2"
+                  />
+                <% end %>
 
                 <%= if own_card?(@current_user, card) && is_nil(card.public_description) do %>
                   <%= if @editing_desc_id == card.id do %>
@@ -327,15 +388,24 @@ defmodule HamacaWeb.PublicBoardLive do
             <% end %>
           </div>
 
-          <.support_badge
-            id={"public-vote-modal-#{card.id}"}
-            count={Map.get(@vote_counts, card.id, 0)}
-            voted={MapSet.member?(@voted_ids, card.id)}
-            size={:lg}
-            phx-click="vote"
-            phx-value-id={card.id}
-            class="mt-4"
-          />
+          <%= if @viewer_blocked? do %>
+            <.support_badge
+              id={"public-vote-modal-#{card.id}"}
+              variant={:outlined}
+              count={Map.get(@vote_counts, card.id, 0)}
+              class="mt-4"
+            />
+          <% else %>
+            <.support_badge
+              id={"public-vote-modal-#{card.id}"}
+              count={Map.get(@vote_counts, card.id, 0)}
+              voted={MapSet.member?(@voted_ids, card.id)}
+              size={:lg}
+              phx-click="vote"
+              phx-value-id={card.id}
+              class="mt-4"
+            />
+          <% end %>
         </div>
         <label class="modal-backdrop" phx-click="close_card">Close</label>
       </div>
@@ -347,6 +417,8 @@ defmodule HamacaWeb.PublicBoardLive do
         form={@report_form}
         sla_hours={@report_sla_hours}
       />
+
+      <.block_confirm_modal :if={@block_target} name={@block_target.name} board_name={@board.name} />
 
       <div
         :if={@sign_in_open}
@@ -461,12 +533,14 @@ defmodule HamacaWeb.PublicBoardLive do
           |> assign(:sign_in_open, false)
           |> assign(:signin_reason, :vote)
           |> assign(:current_user, current_user)
+          |> assign(:board_owner?, board_owner?(board, current_user))
           |> assign(:composer_open, false)
           |> assign(:new_card_id, nil)
           |> assign(:composer_cta, composer_cta(current_user))
           |> assign(:composer_form, blank_composer_form())
           |> assign(:editing_desc_id, nil)
           |> ReportFlow.init(:card)
+          |> BlockFlow.init()
           |> assign_cards()
 
         {:ok, socket}
@@ -505,9 +579,15 @@ defmodule HamacaWeb.PublicBoardLive do
         {:noreply, open_signin(socket, :vote)}
 
       %{user: user} ->
-        card = find_card(socket.assigns.cards, String.to_integer(id))
-        {:ok, _added_or_removed} = Votes.toggle_vote(user, card)
-        {:noreply, assign_cards(socket)}
+        case find_card(socket.assigns.cards, String.to_integer(id)) do
+          nil ->
+            {:noreply, socket}
+
+          card ->
+            # RE523 — a blocked visitor's vote is refused; `assign_cards/1` then shows the notice.
+            {_ok_or_blocked, _result} = Votes.toggle_vote(user, card)
+            {:noreply, assign_cards(socket)}
+        end
     end
   end
 
@@ -533,6 +613,9 @@ defmodule HamacaWeb.PublicBoardLive do
     case current_user(socket) do
       nil ->
         {:noreply, open_signin(socket, :post)}
+
+      _blocked when socket.assigns.viewer_blocked? ->
+        {:noreply, socket}
 
       _user ->
         {:noreply,
@@ -573,6 +656,10 @@ defmodule HamacaWeb.PublicBoardLive do
                :error,
                "You're posting a lot right now — take a short break and try again."
              )}
+
+          # RE523 — blocked mid-session: close the composer and show the notice, no reason given.
+          {:error, :blocked} ->
+            {:noreply, socket |> assign(:composer_open, false) |> assign_cards()}
 
           {:error, :no_intake_stage} ->
             {:noreply, put_flash(socket, :error, "This board isn't accepting public ideas right now.")}
@@ -621,7 +708,7 @@ defmodule HamacaWeb.PublicBoardLive do
   def handle_event("open_report", %{"kind" => kind, "id" => id}, socket) do
     case {current_user(socket), ReportFlow.kind_param(kind), reportable_card(socket, id)} do
       {nil, _kind, _card} -> {:noreply, open_signin(socket, :report)}
-      {_user, :card, %{} = card} -> {:noreply, ReportFlow.open(socket, %{kind: :card, id: card.id, quote: card.title})}
+      {_user, :card, %{} = card} -> {:noreply, ReportFlow.open(socket, report_target(socket, card))}
       _forged -> {:noreply, socket}
     end
   end
@@ -643,6 +730,57 @@ defmodule HamacaWeb.PublicBoardLive do
 
   def handle_event("close_report", _params, socket) do
     {:noreply, ReportFlow.close(socket)}
+  end
+
+  # The owner's sent step (RE523): Done submits the form, and a ticked "Also block" blocks the
+  # reported idea's poster. The card is re-found among the rendered ones; `Moderation.block/3`
+  # re-checks ownership and blockability.
+  def handle_event("finish_report", params, socket) do
+    socket =
+      with id when is_integer(id) <- ReportFlow.also_block_target_id(socket, params),
+           {:ok, socket} <- block_poster_of(socket, id) do
+        socket
+      else
+        _ -> socket
+      end
+
+    {:noreply, ReportFlow.close(socket)}
+  end
+
+  # The owner's Hide from public board (RE523), for any idea this board rendered.
+  def handle_event("hide_from_public", %{"id" => id}, socket) do
+    with %{} = card <- owner_card(socket, id),
+         {:ok, _hidden} <- Moderation.hide_from_public(socket.assigns.board, current_user(socket), card) do
+      {:noreply, socket |> assign_cards() |> refresh_open_card()}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  # The owner's Block <name> (RE523) asks first, through `HamacaWeb.BlockFlow`.
+  def handle_event("confirm_block", %{"id" => id}, socket) do
+    with %{} = card <- owner_card(socket, id),
+         true <- blockable_poster?(socket.assigns.blockable_poster_ids, card) do
+      {:noreply, BlockFlow.open(socket, %{card_id: card.id, name: BlockFlow.poster_name(card.posted_by_user)})}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("cancel_block", _params, socket) do
+    {:noreply, BlockFlow.close(socket)}
+  end
+
+  def handle_event("block_poster", _params, socket) do
+    socket =
+      with %{card_id: card_id} <- socket.assigns.block_target,
+           {:ok, socket} <- block_poster_of(socket, card_id) do
+        socket
+      else
+        _ -> socket
+      end
+
+    {:noreply, BlockFlow.close(socket)}
   end
 
   def handle_event("show_reported", %{"id" => id}, socket) do
@@ -694,10 +832,17 @@ defmodule HamacaWeb.PublicBoardLive do
         %{user: user} -> Votes.voted_card_ids(user, card_ids)
       end
 
+    blockable_poster_ids =
+      if socket.assigns.board_owner?,
+        do: Moderation.blockable_poster_ids(socket.assigns.board, cards),
+        else: MapSet.new()
+
     socket
     |> assign(:cards, cards)
     |> assign(:vote_counts, counts)
     |> assign(:voted_ids, voted_ids)
+    |> assign(:blockable_poster_ids, blockable_poster_ids)
+    |> assign(:viewer_blocked?, Moderation.blocked?(socket.assigns.board, current_user(socket)))
   end
 
   defp find_card(cards, id), do: Enum.find(cards, &(&1.id == id))
@@ -726,6 +871,42 @@ defmodule HamacaWeb.PublicBoardLive do
       _ -> nil
     end
   end
+
+  # The report modal's target for `card`; the owner reporting a blockable stranger's idea also
+  # gets `block_name`, which offers "Also block" on the sent step (RE523).
+  defp report_target(socket, card) do
+    target = %{kind: :card, id: card.id, quote: card.title}
+
+    if blockable_poster?(socket.assigns.blockable_poster_ids, card),
+      do: Map.put(target, :block_name, BlockFlow.poster_name(card.posted_by_user)),
+      else: target
+  end
+
+  # Authorization for the owner's events (RE523): the viewer owns the board and `id` is a card
+  # this board rendered (never a bare `Repo.get`). `Hamaca.Moderation` re-checks.
+  defp owner_card(socket, id) do
+    with true <- socket.assigns.board_owner?,
+         {card_id, ""} <- Integer.parse(to_string(id)) do
+      find_card(socket.assigns.cards, card_id)
+    else
+      _ -> nil
+    end
+  end
+
+  # Blocks the poster of rendered card `card_id` and refreshes the board, so their ideas drop.
+  defp block_poster_of(socket, card_id) do
+    with %{} = card <- owner_card(socket, card_id),
+         {:ok, _block} <- Moderation.block(socket.assigns.board, current_user(socket), card) do
+      {:ok, socket |> assign_cards() |> refresh_open_card()}
+    end
+  end
+
+  # True when the owner can block `card`'s poster now; `blockable_ids` is
+  # `Moderation.blockable_poster_ids/2` for the owner and empty for everyone else.
+  defp blockable_poster?(blockable_ids, card), do: MapSet.member?(blockable_ids, card.posted_by_user_id)
+
+  defp board_owner?(_board, nil), do: false
+  defp board_owner?(board, user), do: user.id == board.owner_id
 
   # True when `card` was posted by the signed-in `user` — the single source of
   # truth the YOUR IDEA badge and the inline description editor's affordance

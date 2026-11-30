@@ -1,7 +1,7 @@
 defmodule Hamaca.Moderation do
   @moduledoc """
-  Content moderation (RE510, Apple Guideline 1.2): reports, auto-hide, the operator's admin
-  actions and Hamaca-wide suspension.
+  Content moderation (RE510, RE523, Apple Guideline 1.2): reports, auto-hide, the operator's admin
+  actions, Hamaca-wide suspension, and the board owner's Hide and Block on the public board.
 
     * **Reports** — a signed-in user reports a public-board idea (`{:card, id}`) or another human
       member's comment (`{:comment, id}`) with `report/3`. The item is hidden for that reporter at
@@ -13,6 +13,15 @@ defmodule Hamaca.Moderation do
     * **Suspension is derived at read time** from `users.suspended_at`: a suspended user's ideas
       and comments read as hidden for everyone (`hidden_for_everyone?/1`,
       `exclude_hidden_cards/1`) and no rows are mass-updated, which is why Undo restores everything.
+    * **Owner Hide** — the board owner hides a public idea (`hide_from_public/3`, hidden reason
+      `:owner`) and shows it again (`show_on_public/3`); a moderation hide is not theirs to undo.
+      `public_visibility/1` tells the three apart.
+    * **Owner Block** — the board owner blocks a non-member who posted through the public board
+      (`block/3`, `unblock/3`, a `Schemas.BoardBlock` row). `blockable_poster?/3` is the ONE rule
+      for who can be blocked. A blocked person can't post or vote on that board (`blocked?/2`,
+      checked by `Hamaca.Cards` and `Hamaca.Votes`), and their ideas leave the public board
+      (`exclude_blocked_posters/2`). **Blocks are derived at read time** too: no card row changes,
+      so Unblock restores everything.
 
   The policy numbers live only here. This context reads `Schemas.*` directly and must not call
   `Hamaca.Boards` (Boards depends on it), nor `Hamaca.Billing`, nor the web layer.
@@ -25,6 +34,8 @@ defmodule Hamaca.Moderation do
   alias Ecto.Changeset
   alias Hamaca.Moderation.Notifier
   alias Hamaca.Repo
+  alias Schemas.Board
+  alias Schemas.BoardBlock
   alias Schemas.Card
   alias Schemas.Comment
   alias Schemas.ContentReport
@@ -37,7 +48,7 @@ defmodule Hamaca.Moderation do
           key: String.t(),
           kind: :card | :comment,
           target_id: integer(),
-          board: Schemas.Board.t(),
+          board: Board.t(),
           card_ref: String.t(),
           excerpt: String.t(),
           full_text: String.t(),
@@ -48,7 +59,7 @@ defmodule Hamaca.Moderation do
           latest_reason: atom(),
           first_reported_at: DateTime.t(),
           due_at: DateTime.t(),
-          status: :reporter_only | :auto_hidden | :admin_hidden,
+          status: :reporter_only | :auto_hidden | :admin_hidden | :owner_hidden,
           resolution: atom() | nil,
           resolved_by: User.t() | nil,
           resolved_at: DateTime.t() | nil,
@@ -251,6 +262,18 @@ defmodule Hamaca.Moderation do
       where: is_nil(c.hidden_at) and is_nil(poster.suspended_at)
   end
 
+  @doc """
+  Composes onto any `Schemas.Card` query (its root binding, whatever the caller named it): drops
+  cards whose `posted_by_user_id` is blocked on `board_id`. Cards with no poster stay.
+  """
+  @spec exclude_blocked_posters(Ecto.Queryable.t(), integer()) :: Ecto.Query.t()
+  def exclude_blocked_posters(query, board_id) when is_integer(board_id) do
+    blocked = from bb in BoardBlock, where: bb.board_id == ^board_id, select: bb.user_id
+
+    from [c] in query,
+      where: is_nil(c.posted_by_user_id) or c.posted_by_user_id not in subquery(blocked)
+  end
+
   @doc "`text` trimmed and cut to at most 140 characters, ending in `…` when cut; nil reads as `\"\"`."
   @spec excerpt(String.t() | nil) :: String.t()
   def excerpt(nil), do: ""
@@ -263,6 +286,159 @@ defmodule Hamaca.Moderation do
     else
       trimmed
     end
+  end
+
+  # -- The board owner: Hide from public board ------------------------------------------------
+
+  @doc """
+  The board owner hides `card` from the public board (`hidden_reason: :owner`). Answers the
+  reloaded card; `:already_hidden` when it is hidden for any reason, `:not_owner` unless `owner`
+  owns `board` and `card` is on it.
+  """
+  @spec hide_from_public(Board.t(), User.t(), Card.t()) :: {:ok, Card.t()} | {:error, :not_owner | :already_hidden}
+  def hide_from_public(%Board{} = board, %User{} = owner, %Card{} = card) do
+    with :ok <- check_owns_card(board, owner, card) do
+      Repo.transaction(fn -> card.id |> lock_card!() |> owner_hide!() end)
+    end
+  end
+
+  @doc """
+  The board owner shows a card they hid (`:owner`) on the public board again. A card hidden by
+  moderation (`:auto_reports`, `:admin`) or not hidden at all is `:not_owner_hidden`.
+  """
+  @spec show_on_public(Board.t(), User.t(), Card.t()) :: {:ok, Card.t()} | {:error, :not_owner | :not_owner_hidden}
+  def show_on_public(%Board{} = board, %User{} = owner, %Card{} = card) do
+    with :ok <- check_owns_card(board, owner, card) do
+      Repo.transaction(fn -> card.id |> lock_card!() |> owner_show!() end)
+    end
+  end
+
+  @public_visibilities [:visible, :owner_hidden, :moderation_hidden]
+
+  @doc """
+  The closed set `public_visibility/1` returns — the one definition the web layer validates against.
+  """
+  @spec public_visibilities() :: [:visible | :owner_hidden | :moderation_hidden, ...]
+  def public_visibilities, do: @public_visibilities
+
+  @doc """
+  How a card stands on the public board, one of `public_visibilities/0`: `:visible`,
+  `:owner_hidden` (the owner's Hide, which they may undo) or `:moderation_hidden` (any other
+  hidden reason).
+  """
+  @spec public_visibility(Card.t()) :: :visible | :owner_hidden | :moderation_hidden
+  def public_visibility(%Card{hidden_at: nil}), do: :visible
+  def public_visibility(%Card{hidden_reason: :owner}), do: :owner_hidden
+  def public_visibility(%Card{}), do: :moderation_hidden
+
+  defp lock_card!(card_id), do: lock_target!({:card, card_id})
+
+  defp owner_hide!(%Card{hidden_at: nil} = card), do: set_hidden!(card, :owner, now())
+  defp owner_hide!(%Card{}), do: Repo.rollback(:already_hidden)
+
+  defp owner_show!(%Card{hidden_reason: :owner} = card), do: set_unhidden!(card)
+  defp owner_show!(%Card{}), do: Repo.rollback(:not_owner_hidden)
+
+  defp check_owns_card(%Board{id: board_id} = board, owner, %Card{board_id: board_id}), do: check_owner(board, owner)
+  defp check_owns_card(_board, _owner, _card), do: {:error, :not_owner}
+
+  defp check_owner(%Board{owner_id: owner_id}, %User{id: owner_id}) when not is_nil(owner_id), do: :ok
+  defp check_owner(_board, _user), do: {:error, :not_owner}
+
+  # -- The board owner: Block -------------------------------------------------------------------
+
+  @doc """
+  The board owner blocks `card`'s poster on `board`. The card must be on `board` and its poster
+  blockable (`blockable_poster?/3`), else `:not_blockable`. Idempotent: a repeat answers the
+  existing block and changes nothing.
+  """
+  @spec block(Board.t(), User.t(), Card.t()) :: {:ok, BoardBlock.t()} | {:error, :not_owner | :not_blockable}
+  def block(%Board{} = board, %User{} = owner, %Card{} = card) do
+    with :ok <- check_owner(board, owner),
+         :ok <- check_blockable(board, card) do
+      Repo.insert!(
+        %BoardBlock{
+          board_id: board.id,
+          user_id: card.posted_by_user_id,
+          blocked_by_id: owner.id,
+          source_card_id: card.id
+        },
+        on_conflict: :nothing,
+        conflict_target: [:board_id, :user_id]
+      )
+
+      {:ok, Repo.get_by!(BoardBlock, board_id: board.id, user_id: card.posted_by_user_id)}
+    end
+  end
+
+  defp check_blockable(%Board{id: board_id} = board, %Card{board_id: board_id} = card) do
+    if blockable_poster?(board, card, member_user_ids(board_id)), do: :ok, else: {:error, :not_blockable}
+  end
+
+  defp check_blockable(_board, _card), do: {:error, :not_blockable}
+
+  @doc "The board owner unblocks `user_id` on `board`. `:ok` also when no block existed."
+  @spec unblock(Board.t(), User.t(), integer()) :: :ok | {:error, :not_owner}
+  def unblock(%Board{} = board, %User{} = owner, user_id) when is_integer(user_id) do
+    with :ok <- check_owner(board, owner) do
+      Repo.delete_all(from bb in BoardBlock, where: bb.board_id == ^board.id and bb.user_id == ^user_id)
+      :ok
+    end
+  end
+
+  @doc "True when `user` is blocked on the board (a struct or its id). `nil` (signed out) is never blocked."
+  @spec blocked?(Board.t() | integer(), User.t() | nil) :: boolean()
+  def blocked?(_board, nil), do: false
+  def blocked?(%Board{id: board_id}, user), do: blocked?(board_id, user)
+
+  def blocked?(board_id, %User{id: user_id}) when is_integer(board_id),
+    do: Repo.exists?(from bb in BoardBlock, where: bb.board_id == ^board_id and bb.user_id == ^user_id)
+
+  @doc "The ids of everyone blocked on `board`."
+  @spec blocked_user_ids(Board.t()) :: MapSet.t(integer())
+  def blocked_user_ids(%Board{id: board_id}) do
+    MapSet.new(Repo.all(from bb in BoardBlock, where: bb.board_id == ^board_id, select: bb.user_id))
+  end
+
+  @doc "The board's blocks, newest first, each with its `user` and `source_card` loaded."
+  @spec list_blocks(Board.t()) :: [BoardBlock.t()]
+  def list_blocks(%Board{id: board_id}) do
+    Repo.all(
+      from bb in BoardBlock,
+        where: bb.board_id == ^board_id,
+        order_by: [desc: bb.inserted_at, desc: bb.id],
+        preload: [:user, :source_card]
+    )
+  end
+
+  @doc """
+  The ONE blockability rule: `card` was posted through the public board
+  (`posted_by_user_id` set) by someone who is neither `board`'s owner nor one of
+  `member_user_ids`. Pure — the caller loads the member ids.
+  """
+  @spec blockable_poster?(Board.t(), map(), MapSet.t(integer())) :: boolean()
+  def blockable_poster?(%Board{owner_id: owner_id}, %{posted_by_user_id: poster_id}, member_user_ids) do
+    not is_nil(poster_id) and poster_id != owner_id and not MapSet.member?(member_user_ids, poster_id)
+  end
+
+  @doc """
+  The posters of `cards` the owner could block now: blockable (`blockable_poster?/3`, the board's
+  member ids loaded once) and not already blocked.
+  """
+  @spec blockable_poster_ids(Board.t(), [map()]) :: MapSet.t(integer())
+  def blockable_poster_ids(%Board{} = board, cards) when is_list(cards) do
+    member_ids = member_user_ids(board.id)
+
+    cards
+    |> Enum.filter(&blockable_poster?(board, &1, member_ids))
+    |> MapSet.new(& &1.posted_by_user_id)
+    |> MapSet.difference(blocked_user_ids(board))
+  end
+
+  defp member_user_ids(board_id) do
+    MapSet.new(
+      Repo.all(from mb in Membership, where: mb.board_id == ^board_id and not is_nil(mb.user_id), select: mb.user_id)
+    )
   end
 
   # -- The admin queue --------------------------------------------------------------------------
@@ -546,6 +722,7 @@ defmodule Hamaca.Moderation do
   defp status(nil), do: :reporter_only
   defp status(:auto_reports), do: :auto_hidden
   defp status(:admin), do: :admin_hidden
+  defp status(:owner), do: :owner_hidden
 
   # -- Targets ----------------------------------------------------------------------------------
 

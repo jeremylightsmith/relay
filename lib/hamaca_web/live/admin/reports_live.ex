@@ -158,6 +158,7 @@ defmodule HamacaWeb.Admin.ReportsLive do
   defp status_label(%{status: :reporter_only}), do: "Hidden for reporter only"
   defp status_label(%{status: :auto_hidden, report_count: n}), do: "Auto-hidden for everyone (#{n} reports)"
   defp status_label(%{status: :admin_hidden}), do: "Hidden by admin"
+  defp status_label(%{status: :owner_hidden}), do: "Hidden by board owner"
 
   defp person(nil), do: "—"
   defp person(user), do: user.name || user.email

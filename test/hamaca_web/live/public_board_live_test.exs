@@ -188,6 +188,18 @@ defmodule HamacaWeb.PublicBoardLiveTest do
 
       refute has_element?(view, "#public-signin-modal")
     end
+
+    test "a vote from a visitor the owner blocked is refused without crashing the board",
+         %{conn: conn, board: board, card: card, user: user} do
+      insert(:board_block, board: board, user: user, blocked_by: nil)
+      {:ok, view, _html} = live(conn, ~p"/board/#{board.slug}/public")
+
+      # RE523 Task 2 renders a blocked visitor's pill as a static count, so forge the event.
+      render_hook(view, "vote", %{"id" => to_string(card.id)})
+
+      assert has_element?(view, "span#public-vote-#{card.id}", "0")
+      assert Votes.count(card.id) == 0
+    end
   end
 
   describe "card detail modal — supporters gating" do

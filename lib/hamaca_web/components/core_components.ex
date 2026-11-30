@@ -31,6 +31,7 @@ defmodule HamacaWeb.CoreComponents do
   use HamacaWeb, :verified_routes
 
   alias Hamaca.Cards
+  alias HamacaWeb.BlockFlow
   alias HamacaWeb.CardMedia
   alias HamacaWeb.NativeCardNav
   alias HamacaWeb.RunComponents
@@ -874,9 +875,15 @@ defmodule HamacaWeb.CoreComponents do
   The report modal (RE510), shared by the public board and the card drawer and driven by
   `HamacaWeb.ReportFlow`. `step: :form` asks for a reason (from `Schemas.ContentReport.reasons/0`)
   and an optional note; Send stays disabled while no reason is chosen. `step: :sent` is the
-  confirmation, quoting the response promise from `sla_hours`.
+  confirmation, quoting the response promise from `sla_hours`. When the target carries a
+  `block_name` (the board owner reporting a blockable stranger's idea, RE523), the sent step drops
+  the "hidden for you" sentence and becomes the `finish_report` form with an unchecked
+  "Also block <name>" checkbox (`also_block=true`).
   """
-  attr :target, :map, required: true, doc: "%{kind: :card | :comment, id: integer, quote: String.t()}"
+  attr :target, :map,
+    required: true,
+    doc: "%{kind: :card | :comment, id: integer, quote: String.t()} plus an optional `block_name`"
+
   attr :step, :atom, values: [:form, :sent], required: true
   attr :form, Form, required: true, doc: "the `report` form"
   attr :sla_hours, :integer, required: true
@@ -886,6 +893,7 @@ defmodule HamacaWeb.CoreComponents do
       assigns
       |> assign(:reason, to_string(assigns.form[:reason].value))
       |> assign(:noun, report_noun(assigns.target.kind))
+      |> assign(:block_name, Map.get(assigns.target, :block_name))
 
     ~H"""
     <div
@@ -901,19 +909,46 @@ defmodule HamacaWeb.CoreComponents do
               ✓
             </div>
             <h3 class="mt-3 text-lg font-semibold">Thanks, we got your report</h3>
-            <p class="mt-1 text-sm text-base-content/70">
-              The {Hamaca.Brand.name()} team reviews every report within {@sla_hours} hours. The {@noun} is hidden for you in the meantime.
-            </p>
-            <div class="mt-5 flex justify-end">
-              <button
-                id="report-done"
-                type="button"
-                phx-click="close_report"
-                class="btn btn-primary btn-sm"
-              >
-                Done
-              </button>
-            </div>
+            <%= if @block_name do %>
+              <p class="mt-1 text-sm text-base-content/70">
+                The {Hamaca.Brand.name()} team reviews every report within {@sla_hours} hours.
+              </p>
+              <form id="report-sent-form" phx-submit="finish_report">
+                <label class="mt-4 flex items-start gap-3 rounded-lg border border-base-300 p-3 text-sm">
+                  <input
+                    type="checkbox"
+                    id="report-also-block"
+                    name="also_block"
+                    value="true"
+                    class="checkbox checkbox-sm checkbox-warning mt-0.5"
+                  />
+                  <span>
+                    <span class="font-semibold">Also block {@block_name}</span>
+                    <br />
+                    <span class="text-xs text-base-content/60">
+                      They won't be able to post or vote here, and their ideas are hidden.
+                    </span>
+                  </span>
+                </label>
+                <div class="mt-5 flex justify-end">
+                  <button id="report-done" type="submit" class="btn btn-primary btn-sm">Done</button>
+                </div>
+              </form>
+            <% else %>
+              <p class="mt-1 text-sm text-base-content/70">
+                The {Hamaca.Brand.name()} team reviews every report within {@sla_hours} hours. The {@noun} is hidden for you in the meantime.
+              </p>
+              <div class="mt-5 flex justify-end">
+                <button
+                  id="report-done"
+                  type="button"
+                  phx-click="close_report"
+                  class="btn btn-primary btn-sm"
+                >
+                  Done
+                </button>
+              </div>
+            <% end %>
           </div>
         <% else %>
           <div class="flex items-center justify-between">
@@ -993,6 +1028,56 @@ defmodule HamacaWeb.CoreComponents do
         <% end %>
       </div>
       <label class="modal-backdrop" phx-click="close_report">Close</label>
+    </div>
+    """
+  end
+
+  @doc """
+  The board owner's Block confirmation (RE523), shared by the public board and the card drawer and
+  driven by `HamacaWeb.BlockFlow`. Cancel and the backdrop send `cancel_block`; Block sends
+  `block_poster`.
+  """
+  attr :name, :string, required: true, doc: "the poster's name (`HamacaWeb.BlockFlow.poster_name/1`)"
+  attr :board_name, :string, required: true
+
+  def block_confirm_modal(assigns) do
+    ~H"""
+    <div
+      id="block-confirm-modal"
+      class="modal modal-open"
+      role="dialog"
+      aria-label={"Block #{@name}"}
+    >
+      <div class="modal-box max-w-md p-6">
+        <h3 class="text-lg font-semibold">Block {@name} from {@board_name}?</h3>
+        <ul class="mt-3 list-disc pl-5 text-sm text-base-content/75 space-y-1">
+          <li>They can't post ideas or vote on the public board.</li>
+          <li>Their public ideas and comments are hidden.</li>
+          <li>Cards they posted stay on your board, shown as “Blocked user”.</li>
+        </ul>
+        <p class="mt-3 text-xs text-base-content/55">
+          They won't be told why. You can unblock in Board settings → Public board.
+        </p>
+        <div class="mt-5 flex justify-end gap-2">
+          <button
+            id="block-confirm-cancel"
+            type="button"
+            phx-click="cancel_block"
+            class="btn btn-ghost btn-sm"
+          >
+            Cancel
+          </button>
+          <button
+            id="block-confirm-submit"
+            type="button"
+            phx-click="block_poster"
+            class="btn btn-warning btn-sm"
+          >
+            Block
+          </button>
+        </div>
+      </div>
+      <label class="modal-backdrop" phx-click="cancel_block">Close</label>
     </div>
     """
   end
@@ -1831,7 +1916,8 @@ defmodule HamacaWeb.CoreComponents do
   attr :requester, :any,
     default: nil,
     doc:
-      "RE500 who asked for the card (card_requester/1): a user-shaped map (name, email, avatar_url), :ai, or nil for no avatar"
+      "RE500 who asked for the card (card_requester/1,2): a user-shaped map (name, email, avatar_url), :ai, " <>
+        ":blocked (RE523, a poster the owner blocked — the ⊘ mark), or nil for no avatar"
 
   attr :public, :boolean,
     default: false,
@@ -1964,7 +2050,7 @@ defmodule HamacaWeb.CoreComponents do
         <span
           :if={@requester}
           class="card-requester"
-          data-requester={if(@requester == :ai, do: "ai", else: "user")}
+          data-requester={requester_kind(@requester)}
           title={requester_title(@requester, @public)}
           style="display:inline-flex;flex:0 0 auto;"
         >
@@ -1974,8 +2060,15 @@ defmodule HamacaWeb.CoreComponents do
             size={16}
             title={requester_title(@requester, @public)}
           />
+          <%!-- RE523 — a poster the board owner blocked: the neutral mark only, no name. --%>
+          <span
+            :if={@requester == :blocked}
+            class="grid size-4 place-items-center rounded-full bg-base-300 text-[9px]"
+          >
+            ⊘
+          </span>
           <.avatar
-            :if={@requester != :ai}
+            :if={is_map(@requester)}
             src={@requester.avatar_url}
             name={@requester.name}
             email={@requester.email}
@@ -2052,6 +2145,129 @@ defmodule HamacaWeb.CoreComponents do
   def card_requester(%{created_by_user: %{} = user}), do: user
   def card_requester(%{created_by_user_id: _id}), do: nil
   def card_requester(%{}), do: :ai
+
+  @doc """
+  RE523 — `card_requester/1`, except a card whose public-board poster is in `blocked_ids`
+  (`Hamaca.Moderation.blocked_user_ids/1`) answers `:blocked`, which every surface draws as the
+  neutral ⊘ "Blocked user". Tolerates a plain map without `posted_by_user_id`.
+  """
+  @spec card_requester(map(), MapSet.t(integer())) :: map() | :ai | :blocked | nil
+  def card_requester(card, blocked_ids) do
+    if MapSet.member?(blocked_ids, Map.get(card, :posted_by_user_id)), do: :blocked, else: card_requester(card)
+  end
+
+  # RE523 — the drawer's "Posted from the public board by" line under the title: the poster (or
+  # the ⊘ Blocked user) for every member, plus the board owner's ⋯ — Hide / Show on public board
+  # (or the disabled moderation item), Report this idea and Block <name>. Every event acts on the
+  # drawer's card; BoardLive re-authorizes and `Hamaca.Moderation` re-checks.
+  attr :id, :string, required: true, doc: "the drawer's id — the line is `<id>-posted-by`"
+  attr :card, :map, required: true
+  attr :requester, :any, required: true, doc: "card_requester/2: a user-shaped map or :blocked"
+  attr :board_owner?, :boolean, required: true
+  attr :poster_blockable?, :boolean, required: true
+  attr :public_visibility, :atom, required: true
+  attr :current_user_id, :integer, default: nil
+
+  defp drawer_posted_by(assigns) do
+    assigns =
+      assigns
+      |> assign(:card_id, Map.get(assigns.card, :id))
+      |> assign(:poster_name, if(is_map(assigns.requester), do: BlockFlow.poster_name(assigns.requester)))
+      |> assign(
+        :reportable?,
+        assigns.public_visibility == :visible and Map.get(assigns.card, :posted_by_user_id) != assigns.current_user_id
+      )
+
+    ~H"""
+    <div id={"#{@id}-posted-by"} class="mt-1 flex items-center gap-2 text-xs text-base-content/55">
+      <%= if @requester == :blocked do %>
+        <span class="grid size-5 place-items-center rounded-full bg-base-300 text-[10px]">⊘</span>
+        <span>Posted from the public board by <span class="italic">Blocked user</span></span>
+      <% else %>
+        <.avatar
+          size={20}
+          tint={:identity}
+          src={@requester.avatar_url}
+          name={@requester.name}
+          email={@requester.email}
+        />
+        <span>Posted from the public board by {@poster_name}</span>
+      <% end %>
+      <.overflow_menu :if={@board_owner?} id={"#{@id}-poster-menu"}>
+        <li :if={@public_visibility == :visible}>
+          <button
+            id={"#{@id}-hide-public"}
+            type="button"
+            role="menuitem"
+            phx-click="hide_from_public"
+            phx-value-id={@card_id}
+            class="gap-2"
+          >
+            <span aria-hidden="true">◌</span>Hide from public board
+          </button>
+        </li>
+        <li :if={@public_visibility == :owner_hidden}>
+          <button
+            id={"#{@id}-show-public"}
+            type="button"
+            role="menuitem"
+            phx-click="show_on_public"
+            phx-value-id={@card_id}
+            class="gap-2"
+          >
+            <span aria-hidden="true">◌</span>Show on public board
+          </button>
+        </li>
+        <li :if={@public_visibility == :moderation_hidden} class="menu-disabled">
+          <button
+            id={"#{@id}-moderation-hidden"}
+            type="button"
+            role="menuitem"
+            disabled
+            aria-disabled="true"
+            class="gap-2"
+          >
+            <span aria-hidden="true">◌</span>Hidden by {Hamaca.Brand.name()} moderation
+          </button>
+        </li>
+        <li :if={@reportable?}>
+          <button
+            id={"#{@id}-report-idea"}
+            type="button"
+            role="menuitem"
+            phx-click="open_report"
+            phx-value-kind="card"
+            phx-value-id={@card_id}
+            class="gap-2"
+          >
+            <span aria-hidden="true">⚑</span>Report this idea
+          </button>
+        </li>
+        <li
+          :if={@poster_blockable? and @requester != :blocked}
+          class="mt-1 border-t border-base-300 pt-1"
+        >
+          <button
+            id={"#{@id}-block-poster"}
+            type="button"
+            role="menuitem"
+            phx-click="confirm_block"
+            phx-value-id={@card_id}
+            class="gap-2 text-warning"
+          >
+            <span aria-hidden="true">⊘</span>Block {@poster_name}
+          </button>
+        </li>
+      </.overflow_menu>
+    </div>
+    """
+  end
+
+  defp requester_kind(:ai), do: "ai"
+  defp requester_kind(:blocked), do: "blocked"
+  defp requester_kind(_user), do: "user"
+
+  defp requester_title(:blocked, _public), do: "Blocked user · via public board"
 
   defp requester_title(requester, public) do
     who = if requester == :ai, do: Hamaca.Brand.agent_name(), else: requester.name || requester.email
@@ -5405,6 +5621,23 @@ defmodule HamacaWeb.CoreComponents do
       "RE393 embed only: the nav bar's back label — the screen the card was pushed from " <>
         "(the `back` URL param); nil reads Back"
 
+  attr :board_owner?, :boolean,
+    default: false,
+    doc: "RE523 the viewer owns the board — adds the ⋯ (Hide / Show, Report, Block) to the posted-by line"
+
+  attr :blocked_poster_ids, :any,
+    default: MapSet.new(),
+    doc: "RE523 the board's blocked user ids (Hamaca.Moderation.blocked_user_ids/1) — a blocked poster reads Blocked user"
+
+  attr :poster_blockable?, :boolean,
+    default: false,
+    doc: "RE523 the owner may block this card's poster now (Hamaca.Moderation.blockable_poster?/3, not yet blocked)"
+
+  attr :public_visibility, :atom,
+    values: Hamaca.Moderation.public_visibilities(),
+    default: :visible,
+    doc: "RE523 Hamaca.Moderation.public_visibility/1 — picks Hide, Show or the disabled moderation item"
+
   def card_drawer(assigns) do
     assigns =
       assigns
@@ -5420,8 +5653,9 @@ defmodule HamacaWeb.CoreComponents do
       |> assign(:screen_items, CardMedia.screens(Map.get(assigns.card, :ai_result), assigns.attachment_types))
       |> assign(:show_run_tab?, assigns.runs != [] or assigns.queued_flow != nil)
       |> assign(:rail_flow_path, rail_flow_path(assigns.run_flow, assigns.queued_flow))
-      # RE500 — through card_requester/1 and Card.public?/1, which tolerate plain card maps.
-      |> assign(:requester, card_requester(assigns.card))
+      # RE500 — through card_requester/2 and Card.public?/1, which tolerate plain card maps. RE523:
+      # one value for the posted-by line and the Requested by rail, `:blocked` for a blocked poster.
+      |> assign(:requester, card_requester(assigns.card, assigns.blocked_poster_ids))
       |> assign(:requester_public?, Card.public?(assigns.card))
       |> assign(
         :unused_fields,
@@ -5600,6 +5834,16 @@ defmodule HamacaWeb.CoreComponents do
               >
                 {@card.title}
               </h2>
+              <.drawer_posted_by
+                :if={@requester_public? and (@requester == :blocked or is_map(@requester))}
+                id={@id}
+                card={@card}
+                requester={@requester}
+                board_owner?={@board_owner?}
+                poster_blockable?={@poster_blockable?}
+                public_visibility={@public_visibility}
+                current_user_id={@current_user_id}
+              />
             </div>
             <div :if={web_card_nav?(assigns)} id="card-drawer-nav" class="flex items-center gap-1">
               <button
@@ -6877,29 +7121,40 @@ defmodule HamacaWeb.CoreComponents do
               >
                 <.section_label>Requested by</.section_label>
                 <div class="flex items-center gap-2">
-                  <%= if @requester == :ai do %>
-                    <.avatar size={28} actor={:ai} />
-                    <div class="flex min-w-0 flex-col">
-                      <span class="rail-requester-name text-[13px] font-medium">
-                        {Hamaca.Brand.agent_name()}
+                  <%= cond do %>
+                    <% @requester == :ai -> %>
+                      <.avatar size={28} actor={:ai} />
+                      <div class="flex min-w-0 flex-col">
+                        <span class="rail-requester-name text-[13px] font-medium">
+                          {Hamaca.Brand.agent_name()}
+                        </span>
+                      </div>
+                    <% @requester == :blocked -> %>
+                      <%!-- RE523 — a poster the board owner blocked: no name, no email. --%>
+                      <span class="grid size-7 place-items-center rounded-full bg-base-300 text-xs">
+                        ⊘
                       </span>
-                    </div>
-                  <% else %>
-                    <.avatar
-                      size={28}
-                      tint={:identity}
-                      src={@requester.avatar_url}
-                      name={@requester.name}
-                      email={@requester.email}
-                    />
-                    <div class="flex min-w-0 flex-col">
-                      <span class="rail-requester-name text-[13px] font-medium">
-                        {@requester.name || @requester.email}
-                      </span>
-                      <span class="rail-requester-email truncate font-mono text-[11px] text-base-content/60">
-                        {@requester.email}
-                      </span>
-                    </div>
+                      <div class="flex min-w-0 flex-col">
+                        <span class="rail-requester-name text-[13px] font-medium italic">
+                          Blocked user
+                        </span>
+                      </div>
+                    <% true -> %>
+                      <.avatar
+                        size={28}
+                        tint={:identity}
+                        src={@requester.avatar_url}
+                        name={@requester.name}
+                        email={@requester.email}
+                      />
+                      <div class="flex min-w-0 flex-col">
+                        <span class="rail-requester-name text-[13px] font-medium">
+                          {@requester.name || @requester.email}
+                        </span>
+                        <span class="rail-requester-email truncate font-mono text-[11px] text-base-content/60">
+                          {@requester.email}
+                        </span>
+                      </div>
                   <% end %>
                 </div>
                 <span
@@ -8792,6 +9047,11 @@ defmodule HamacaWeb.CoreComponents do
     default: %{},
     doc: "RE93 %{card_id => [unmet blocker id]} — the face chip's count comes from this"
 
+  attr :blocked_poster_ids, :any,
+    default: MapSet.new(),
+    doc:
+      "RE523 the board's blocked user ids (Hamaca.Moderation.blocked_user_ids/1) — a card they posted shows the ⊘ Blocked user requester"
+
   attr :open_ref, :string,
     default: nil,
     doc: "RE389 the ref of the card the drawer is showing, from BoardLive's :open_ref assign; that card renders data-open"
@@ -9103,7 +9363,7 @@ defmodule HamacaWeb.CoreComponents do
                           stalled?={run_meta_stalled?(@run_meta, card.id)}
                           rate_limited={run_meta_rate_limited(@run_meta, card.id)}
                           vote_count={Map.get(@vote_counts, card.id, 0)}
-                          requester={card_requester(card)}
+                          requester={card_requester(card, @blocked_poster_ids)}
                           public={Card.public?(card)}
                           blocked_count={length(Map.get(@blocked_by, card.id, []))}
                           open={open_card?(@open_ref, @board_key, card)}
@@ -9222,7 +9482,7 @@ defmodule HamacaWeb.CoreComponents do
                     stalled?={run_meta_stalled?(@run_meta, card.id)}
                     rate_limited={run_meta_rate_limited(@run_meta, card.id)}
                     vote_count={Map.get(@vote_counts, card.id, 0)}
-                    requester={card_requester(card)}
+                    requester={card_requester(card, @blocked_poster_ids)}
                     public={Card.public?(card)}
                     blocked_count={length(Map.get(@blocked_by, card.id, []))}
                     open={open_card?(@open_ref, @board_key, card)}

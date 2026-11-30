@@ -7,11 +7,12 @@ defmodule Hamaca.Votes do
   who voted; signed-out visitors on the public board see only the count.
   """
 
-  use Boundary, deps: [Hamaca.Events, Hamaca.Repo, Schemas]
+  use Boundary, deps: [Hamaca.Events, Hamaca.Moderation, Hamaca.Repo, Schemas]
 
   import Ecto.Query
 
   alias Hamaca.Events
+  alias Hamaca.Moderation
   alias Hamaca.Repo
   alias Schemas.Card
   alias Schemas.User
@@ -20,9 +21,15 @@ defmodule Hamaca.Votes do
   @doc """
   Toggles `user`'s vote on `card`: inserts the row when absent (`{:ok, :added}`),
   deletes it when present (`{:ok, :removed}`). Idempotent per `(user, card)`.
-  Broadcasts `{:vote_changed, card.id}` on the board topic either way.
+  Broadcasts `{:vote_changed, card.id}` on the board topic either way. A person the board
+  owner blocked (`Hamaca.Moderation.blocked?/2`, RE523) gets `{:error, :blocked}`: no vote row
+  is touched and nothing is broadcast.
   """
-  def toggle_vote(%User{id: user_id}, %Card{id: card_id, board_id: board_id}) do
+  def toggle_vote(%User{} = user, %Card{board_id: board_id} = card) do
+    if Moderation.blocked?(board_id, user), do: {:error, :blocked}, else: flip_vote(user, card)
+  end
+
+  defp flip_vote(%User{id: user_id}, %Card{id: card_id, board_id: board_id}) do
     result =
       case Repo.get_by(Vote, card_id: card_id, user_id: user_id) do
         nil ->

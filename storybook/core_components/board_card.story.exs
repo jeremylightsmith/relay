@@ -347,6 +347,20 @@ defmodule Storybook.Components.CoreComponents.BoardCard do
           vote_count: 1,
           requester: %{name: "Maya Lee", email: "maya@example.com", avatar_url: nil}
         }
+      },
+      %Variation{
+        id: :blocked_requester,
+        description: "RE523 — a card whose public-board poster the owner blocked: the ⊘ mark, titled Blocked user.",
+        attributes: %{
+          id: "story-card-blocked-requester",
+          ref: "RE188",
+          title: "Dark mode for the widget",
+          status: :ready,
+          category: :unstarted,
+          public: true,
+          vote_count: 3,
+          requester: :blocked
+        }
       }
     ]
   end

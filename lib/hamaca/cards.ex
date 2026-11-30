@@ -16,6 +16,7 @@ defmodule Hamaca.Cards do
       Hamaca.Events,
       Hamaca.Flows,
       Hamaca.Members,
+      Hamaca.Moderation,
       Hamaca.Push,
       Hamaca.Repo,
       Hamaca.Setup,
@@ -32,6 +33,7 @@ defmodule Hamaca.Cards do
   alias Hamaca.Events
   alias Hamaca.Flows
   alias Hamaca.Members
+  alias Hamaca.Moderation
   alias Hamaca.Push
   alias Hamaca.Repo
   alias Hamaca.Setup
@@ -265,12 +267,18 @@ defmodule Hamaca.Cards do
   attributed to the poster with `posted_by_user_id` stamped programmatically, and
   applies the poster's first vote.
 
-  Returns `{:ok, card}` or `{:error, :no_intake_stage | :rate_limited | changeset}`.
+  A poster the board owner blocked (`Hamaca.Moderation.blocked?/2`, RE523) is refused first,
+  before the intake-stage and rate-limit checks.
+
+  Returns `{:ok, card}` or `{:error, :blocked | :no_intake_stage | :rate_limited | changeset}`.
   The `create_card` upsert broadcast and the `Votes.toggle_vote` vote-changed
   broadcast both fire on the board topic, so open boards update live.
   """
   def post_public_idea(%Board{} = board, %User{} = user, attrs) do
     cond do
+      Moderation.blocked?(board, user) ->
+        {:error, :blocked}
+
       is_nil(board.public_intake_stage_id) ->
         {:error, :no_intake_stage}
 

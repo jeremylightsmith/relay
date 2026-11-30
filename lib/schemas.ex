@@ -18,6 +18,7 @@ defmodule Schemas do
       BillingNotice,
       BillingPaymentAttempt,
       Board,
+      BoardBlock,
       BoardSetupStep,
       Card,
       CardDependency,

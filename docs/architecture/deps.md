@@ -59,6 +59,7 @@ flowchart LR
     Cards --> Events
     Cards --> Flows
     Cards --> Members
+    Cards --> Moderation
     Cards --> Push
     Cards --> Repo
     Cards --> Setup
@@ -113,6 +114,7 @@ flowchart LR
     ValueStream --> Repo
     ValueStream --> Runs
     Votes --> Events
+    Votes --> Moderation
     Votes --> Repo
 ```
 <!-- END generated: boundary-graph -->

@@ -151,7 +151,8 @@ defmodule Hamaca.Boards do
   and re-sorts each column by live vote count (so the sort lives with the counts, not
   here — keeps this query independent of `Hamaca.Votes`). Content moderation removed for
   everyone is left out (`Hamaca.Moderation.exclude_hidden_cards/1`, RE510): hidden cards and
-  cards posted by a suspended user.
+  cards posted by a suspended user — and so are cards by a person the board owner blocked
+  (`Hamaca.Moderation.exclude_blocked_posters/2`, RE523). `posted_by_user` is preloaded.
   """
   def list_public_cards(%Board{id: board_id}) do
     categories = Stage.public_categories()
@@ -160,9 +161,10 @@ defmodule Hamaca.Boards do
       join: s in assoc(c, :stage),
       where: c.board_id == ^board_id and is_nil(c.archived_at) and s.category in ^categories,
       order_by: [desc: c.inserted_at, desc: c.id],
-      preload: [stage: s]
+      preload: [:posted_by_user, stage: s]
     )
     |> Moderation.exclude_hidden_cards()
+    |> Moderation.exclude_blocked_posters(board_id)
     |> Repo.all()
   end
 

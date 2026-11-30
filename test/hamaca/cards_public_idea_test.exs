@@ -5,9 +5,11 @@ defmodule Hamaca.CardsPublicIdeaTest do
   import Hamaca.Factory
 
   alias Hamaca.Cards
+  alias Hamaca.Moderation
   alias Hamaca.Repo
   alias Hamaca.Votes
   alias Schemas.Card
+  alias Schemas.User
 
   defp public_board(_ctx) do
     board = insert(:board)
@@ -98,6 +100,20 @@ defmodule Hamaca.CardsPublicIdeaTest do
 
       # No extra card beyond the cap.
       assert Repo.aggregate(from(c in Card, where: c.posted_by_user_id == ^user.id), :count) == hour_max
+    end
+
+    test "15. a poster the owner blocked → {:error, :blocked}, until unblocked", %{board: board, stage: stage} do
+      owner = Repo.get!(User, board.owner_id)
+      s = insert(:user)
+      idea_s = insert(:card, stage: stage, posted_by_user_id: s.id)
+      {:ok, _} = Moderation.block(board, owner, idea_s)
+
+      assert {:error, :blocked} = Cards.post_public_idea(board, s, %{"title" => "Again"})
+      refute Repo.exists?(from(c in Card, where: c.title == "Again"))
+
+      :ok = Moderation.unblock(board, owner, s.id)
+
+      assert {:ok, %Card{title: "Again"}} = Cards.post_public_idea(board, s, %{"title" => "Again"})
     end
   end
 

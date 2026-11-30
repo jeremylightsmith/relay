@@ -22,7 +22,7 @@ defmodule Schemas.ContentReport do
 
   @reasons [:spam, :harassment, :sexual_violent, :other]
   @resolutions [:dismissed, :hidden, :suspended]
-  @hidden_reasons [:auto_reports, :admin]
+  @hidden_reasons [:auto_reports, :admin, :owner]
   @note_max_length 1000
 
   schema "content_reports" do
@@ -63,11 +63,11 @@ defmodule Schemas.ContentReport do
   def resolution_label(:suspended), do: "Suspended"
 
   @doc """
-  Why an item is hidden for everyone: `:auto_reports` (enough distinct reports) or `:admin` (an
-  admin's Hide or Suspend). The ONE list `Schemas.Card` and `Schemas.Comment` type
-  `hidden_reason` with.
+  Why an item is hidden for everyone: `:auto_reports` (enough distinct reports), `:admin` (an
+  admin's Hide or Suspend) or `:owner` (the board owner's Hide from public board, RE523). The ONE
+  list `Schemas.Card` and `Schemas.Comment` type `hidden_reason` with.
   """
-  @spec hidden_reasons() :: [:auto_reports | :admin]
+  @spec hidden_reasons() :: [:auto_reports | :admin | :owner]
   def hidden_reasons, do: @hidden_reasons
 
   @doc "The longest note a report may carry."

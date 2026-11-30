@@ -18,6 +18,18 @@ defmodule Storybook.Components.CoreComponents.OverflowMenu do
           <li><button type="button" role="menuitem" class="gap-2"><span aria-hidden="true">⚑</span>Report this idea</button></li>
           """
         ]
+      },
+      %Variation{
+        id: :owner_idea,
+        description: "The board owner's ⋯ on a stranger's idea (RE523, state 5): Hide, Report, Block",
+        attributes: %{id: "story-overflow-menu-owner"},
+        slots: [
+          """
+          <li><button type="button" role="menuitem" class="gap-2"><span aria-hidden="true">◌</span>Hide from public board</button></li>
+          <li><button type="button" role="menuitem" class="gap-2"><span aria-hidden="true">⚑</span>Report this idea</button></li>
+          <li class="mt-1 border-t border-base-300 pt-1"><button type="button" role="menuitem" class="gap-2 text-warning"><span aria-hidden="true">⊘</span>Block Dana V.</button></li>
+          """
+        ]
       }
     ]
   end

@@ -84,6 +84,14 @@ defmodule Hamaca.Factory do
     }
   end
 
+  def board_block_factory do
+    %Schemas.BoardBlock{
+      board: build(:board),
+      user: build(:user),
+      blocked_by: build(:user)
+    }
+  end
+
   def device_token_factory do
     %Schemas.DeviceToken{
       token: sequence(:device_token, &"apns-device-token-#{&1}"),

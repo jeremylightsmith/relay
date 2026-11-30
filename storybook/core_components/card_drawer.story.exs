@@ -87,6 +87,56 @@ defmodule Storybook.Components.CoreComponents.CardDrawer do
         }
       },
       %Variation{
+        id: :public_poster_owner_menu,
+        description:
+          "RE523 — a card posted from the public board names its poster under the title; the board " <>
+            "owner's ⋯ beside it offers Hide from public board, Report this idea and Block <name>.",
+        attributes: %{
+          id: "story-drawer-public-poster",
+          ref: "RLY-7",
+          board_slug: "storybook-board",
+          card: public_poster_card(),
+          stage_name: "Backlog",
+          stage_owner: :human,
+          active_owner: :human,
+          current_user_id: 1,
+          board_owner?: true,
+          poster_blockable?: true,
+          close_patch: "/storybook/core_components/card_drawer",
+          title_form: Phoenix.Component.to_form(%{"title" => "Dark mode for the widget"}, as: :card),
+          stages: story_stages(),
+          stage_marks: %{4 => :all},
+          conversation: [],
+          activity: [],
+          comment_form: Phoenix.Component.to_form(%{"body" => ""}, as: :comment)
+        }
+      },
+      %Variation{
+        id: :blocked_poster,
+        description:
+          "RE523 — after the owner blocks the poster, the line and the Requested by rail read ⊘ " <>
+            "Blocked user; the title and description are untouched.",
+        attributes: %{
+          id: "story-drawer-blocked-poster",
+          ref: "RLY-7",
+          board_slug: "storybook-board",
+          card: public_poster_card(),
+          stage_name: "Backlog",
+          stage_owner: :human,
+          active_owner: :human,
+          current_user_id: 1,
+          board_owner?: true,
+          blocked_poster_ids: MapSet.new([9]),
+          close_patch: "/storybook/core_components/card_drawer",
+          title_form: Phoenix.Component.to_form(%{"title" => "Dark mode for the widget"}, as: :card),
+          stages: story_stages(),
+          stage_marks: %{4 => :all},
+          conversation: [],
+          activity: [],
+          comment_form: Phoenix.Component.to_form(%{"body" => ""}, as: :comment)
+        }
+      },
+      %Variation{
         id: :stage_menu_open,
         attributes: %{
           id: "story-drawer-stage-menu",
@@ -824,6 +874,20 @@ defmodule Storybook.Components.CoreComponents.CardDrawer do
          inserted_at: ~U[2026-07-01 09:00:00Z]
        }}
     ]
+  end
+
+  defp public_poster_card do
+    Map.merge(story_card(), %{
+      title: "Dark mode for the widget",
+      description: "Our site is dark",
+      tag: nil,
+      status: :ready,
+      progress: nil,
+      owners: [],
+      posted_by_user_id: 9,
+      created_by_user_id: 9,
+      created_by_user: %{name: "Dana V.", email: "dana@example.com", avatar_url: nil}
+    })
   end
 
   defp story_card do

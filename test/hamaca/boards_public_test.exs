@@ -2,7 +2,9 @@ defmodule Hamaca.BoardsPublicTest do
   use Hamaca.DataCase, async: true
 
   alias Hamaca.Boards
+  alias Hamaca.Moderation
   alias Schemas.Stage
+  alias Schemas.User
 
   describe "update_public_settings/2" do
     test "enables the board and sets a valid intake stage" do
@@ -74,6 +76,38 @@ defmodule Hamaca.BoardsPublicTest do
 
       assert board |> Boards.list_public_cards() |> Enum.map(& &1.id) |> Enum.sort() ==
                Enum.sort([normal.id, by_suspended.id])
+    end
+
+    test "14. drops a blocked poster's cards until unblocked, drops owner-hidden cards, preloads the poster" do
+      o = insert(:user)
+      board = insert(:board, owner: o, public_enabled: true)
+      unstarted = insert(:stage, board: board, category: :unstarted)
+      s = insert(:user)
+
+      idea_s = insert(:card, stage: unstarted, posted_by_user_id: s.id, title: "Dark mode")
+      plain = insert(:card, stage: unstarted)
+      owner_hidden = insert(:card, stage: unstarted, posted_by_user_id: s.id)
+      {:ok, _} = Moderation.hide_from_public(board, o, owner_hidden)
+
+      {:ok, _} = Moderation.block(board, o, idea_s)
+
+      blocked_ids = board |> Boards.list_public_cards() |> Enum.map(& &1.id)
+      assert plain.id in blocked_ids
+      refute idea_s.id in blocked_ids
+      refute owner_hidden.id in blocked_ids
+
+      :ok = Moderation.unblock(board, o, s.id)
+
+      cards = Boards.list_public_cards(board)
+      assert cards |> Enum.map(& &1.id) |> Enum.sort() == Enum.sort([idea_s.id, plain.id])
+
+      for card <- cards do
+        assert match?(%User{}, card.posted_by_user) or is_nil(card.posted_by_user)
+      end
+
+      assert %User{id: poster_id} = Enum.find(cards, &(&1.id == idea_s.id)).posted_by_user
+      assert poster_id == s.id
+      assert Enum.find(cards, &(&1.id == plain.id)).posted_by_user == nil
     end
   end
 end

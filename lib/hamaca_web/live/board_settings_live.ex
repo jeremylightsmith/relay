@@ -65,9 +65,11 @@ defmodule HamacaWeb.BoardSettingsLive do
   alias Hamaca.Events
   alias Hamaca.Flows
   alias Hamaca.Members
+  alias Hamaca.Moderation
   alias Hamaca.Runs
   alias Hamaca.Setup
   alias HamacaWeb.AgentsSettingsComponents
+  alias HamacaWeb.BlockFlow
   alias HamacaWeb.BoardCrumbs
   alias HamacaWeb.ChangesetErrors
   alias HamacaWeb.FlowSettingsComponents
@@ -77,6 +79,7 @@ defmodule HamacaWeb.BoardSettingsLive do
   alias Schemas.Agent
   alias Schemas.ApiKey
   alias Schemas.Board
+  alias Schemas.BoardBlock
   alias Schemas.Harness
   alias Schemas.Membership
   alias Schemas.Stage
@@ -344,6 +347,54 @@ defmodule HamacaWeb.BoardSettingsLive do
                   </div>
                 </div>
               </.form>
+
+              <%!-- RE523 — owner-only, outside the phx-change form, shown whether or not public_enabled is on --%>
+              <div :if={@board_owner?} id="blocked-people" class="mt-7">
+                <label class="text-xs font-semibold text-base-content/80">Blocked people</label>
+                <p class="mt-1 max-w-md text-xs text-base-content/65">
+                  They can't post ideas or vote on this public board, and what they posted is hidden. Cards they posted stay on your board.
+                </p>
+                <p
+                  :if={@blocks == []}
+                  id="blocked-people-empty"
+                  class="mt-3 text-xs text-base-content/50"
+                >
+                  No one is blocked. You can block someone from the ⋯ menu on an idea they posted.
+                </p>
+                <ul
+                  :if={@blocks != []}
+                  class="mt-3 max-w-md divide-y divide-base-300 rounded-xl border border-base-300"
+                >
+                  <li
+                    :for={block <- @blocks}
+                    id={"blocked-person-#{block.user_id}"}
+                    class="flex items-center gap-3 px-4 py-3"
+                  >
+                    <.avatar
+                      src={block.user.avatar_url}
+                      name={block.user.name}
+                      email={block.user.email}
+                      size={32}
+                      tint={:identity}
+                    />
+                    <div class="flex-1 min-w-0">
+                      <div class="truncate text-sm font-medium">
+                        {BlockFlow.poster_name(block.user)}
+                      </div>
+                      <div class="truncate text-xs text-base-content/55">{blocked_line(block)}</div>
+                    </div>
+                    <button
+                      type="button"
+                      id={"unblock-#{block.user_id}"}
+                      class="btn btn-ghost btn-xs"
+                      phx-click="unblock"
+                      phx-value-user-id={block.user_id}
+                    >
+                      Unblock
+                    </button>
+                  </li>
+                </ul>
+              </div>
             </section>
 
             <section :if={@section == :general} id="general-pane">
@@ -1346,6 +1397,7 @@ defmodule HamacaWeb.BoardSettingsLive do
      |> assign(:general_form, to_form(Boards.change_board(board)))
      |> assign(:public_form, to_form(Board.public_settings_changeset(board, %{})))
      |> assign(:read_only?, Board.archived?(board))
+     |> assign(:board_owner?, board.owner_id == socket.assigns.current_scope.user.id)
      |> assign(:editing_stage, nil)
      |> assign(:stage_form, nil)
      |> assign(:invite_form, to_form(%{"email" => ""}, as: :invite))
@@ -1357,6 +1409,7 @@ defmodule HamacaWeb.BoardSettingsLive do
      |> assign(:copy_key, nil)
      |> assign(:add_form, to_form(%{}, as: :add))
      |> assign_members()
+     |> assign_blocks()
      |> assign_setup()
      |> close_agent_panel()
      |> close_harness_panel()
@@ -1599,6 +1652,15 @@ defmodule HamacaWeb.BoardSettingsLive do
       true ->
         {:ok, _} = Members.remove(membership)
         {:noreply, assign_members(socket)}
+    end
+  end
+
+  def handle_event("unblock", %{"user-id" => user_id}, socket) do
+    with {id, ""} <- Integer.parse(user_id),
+         :ok <- Moderation.unblock(socket.assigns.board, socket.assigns.current_scope.user, id) do
+      {:noreply, assign_blocks(socket)}
+    else
+      _not_owner_or_bad_id -> {:noreply, socket}
     end
   end
 
@@ -2399,6 +2461,18 @@ defmodule HamacaWeb.BoardSettingsLive do
   end
 
   defp mine?(%Membership{user_id: user_id}, scope), do: user_id == scope.user.id
+
+  # RE523 — the owner's Blocked people list; everyone else gets `[]` (and never sees the block).
+  defp assign_blocks(%{assigns: %{board_owner?: true, board: board}} = socket),
+    do: assign(socket, :blocks, Moderation.list_blocks(board))
+
+  defp assign_blocks(socket), do: assign(socket, :blocks, [])
+
+  # "Blocked Nov 24 · from “Dark mode”", or just the date once the source card is deleted.
+  defp blocked_line(%BoardBlock{inserted_at: at, source_card: card}) do
+    date = "Blocked " <> Calendar.strftime(at, "%b %-d")
+    if card, do: "#{date} · from “#{card.title}”", else: date
+  end
 
   defp owner?(%Membership{user_id: nil}, _board), do: false
   defp owner?(%Membership{user_id: user_id}, board), do: user_id == board.owner_id

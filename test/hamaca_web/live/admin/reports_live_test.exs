@@ -175,6 +175,18 @@ defmodule HamacaWeb.Admin.ReportsLiveTest do
       assert text(view, "#reports-open-count") == "0"
     end
 
+    test "18. a reported card its board owner hid reads Hidden by board owner",
+         %{conn: conn, acme: acme, idea_stage: stage, sam: sam} do
+      owner = Repo.get!(Schemas.User, acme.owner_id)
+      idea = insert(:card, stage: stage, title: "Owner hid this")
+      {:ok, _} = Moderation.report(sam, {:card, idea.id}, %{reason: :spam})
+      {:ok, _} = Moderation.hide_from_public(acme, owner, Repo.get!(Schemas.Card, idea.id))
+
+      view = open(conn)
+
+      assert text(view, "#{row(:card, idea)}-status") == "Hidden by board owner"
+    end
+
     test "10. an item with no poster reads — and offers no Suspend", %{conn: conn, idea_stage: stage, sam: sam} do
       orphan = insert(:card, stage: stage, title: "Owner-made idea")
       {:ok, _} = Moderation.report(sam, {:card, orphan.id}, %{reason: :other})

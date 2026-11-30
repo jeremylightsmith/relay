@@ -413,7 +413,7 @@ defmodule Hamaca.ModerationTest do
                "Suspended"
              ]
 
-      assert ContentReport.hidden_reasons() == [:auto_reports, :admin]
+      assert ContentReport.hidden_reasons() == [:auto_reports, :admin, :owner]
     end
   end
 

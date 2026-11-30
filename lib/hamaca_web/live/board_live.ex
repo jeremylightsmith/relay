@@ -181,6 +181,7 @@ defmodule HamacaWeb.BoardLive do
   alias Hamaca.StoryMap
   alias Hamaca.Talk
   alias Hamaca.Votes
+  alias HamacaWeb.BlockFlow
   alias HamacaWeb.BoardBarComponents
   alias HamacaWeb.BoardCrumbs
   alias HamacaWeb.CardMedia
@@ -630,6 +631,7 @@ defmodule HamacaWeb.BoardLive do
                     run_meta={@run_face_meta}
                     vote_counts={@vote_counts}
                     blocked_by={@blocked_by}
+                    blocked_poster_ids={@blocked_poster_ids}
                     open_ref={@open_ref}
                     cards={Map.fetch!(@streams, stream_name(stage.id))}
                     composing={@composing_stage_id == stage.id}
@@ -860,6 +862,10 @@ defmodule HamacaWeb.BoardLive do
         editing_public_desc={@editing_public_desc}
         public_desc_form={@public_desc_form}
         restored_drafts={MapSet.to_list(@restored_drafts)}
+        board_owner?={@board_owner?}
+        blocked_poster_ids={@blocked_poster_ids}
+        poster_blockable?={poster_blockable?(assigns)}
+        public_visibility={Moderation.public_visibility(@selected_card)}
       />
       <.report_modal
         :if={@report_target}
@@ -868,6 +874,7 @@ defmodule HamacaWeb.BoardLive do
         form={@report_form}
         sla_hours={@report_sla_hours}
       />
+      <.block_confirm_modal :if={@block_target} name={@block_target.name} board_name={@board.name} />
       <.card_mockup_viewer
         :if={viewer_open?(assigns)}
         ref={Cards.ref(@board, @selected_card)}
@@ -1630,6 +1637,8 @@ defmodule HamacaWeb.BoardLive do
       |> assign(:composing_stage_id, nil)
       |> assign(:compose_form, empty_compose_form())
       |> assign(:members, Members.list_members(board))
+      # RE523 — who the owner blocked: their cards' requester reads ⊘ Blocked user.
+      |> assign(:blocked_poster_ids, Moderation.blocked_user_ids(board))
       |> assign(:reassign_open, false)
       |> assign(:unused_fields_open, false)
       # RE356 — the drawer Plan section's accordion: the one open task, whether its clamp is
@@ -1685,6 +1694,8 @@ defmodule HamacaWeb.BoardLive do
       # RE510 — the drawer's comment Report: the viewer's reported comment ids, set before the
       # first stream_notes/2 so a comment they reported earlier streams in collapsed.
       |> ReportFlow.init(:comment)
+      # RE523 — the owner's Block confirmation from the drawer's posted-by ⋯.
+      |> BlockFlow.init()
       |> allow_image_upload(:note_images)
       |> allow_image_upload(:reject_images)
       |> allow_image_upload(:answer_images)
@@ -3752,13 +3763,15 @@ defmodule HamacaWeb.BoardLive do
   # an agent's opens nothing); `Hamaca.Moderation.report/3` re-checks. The state lives in
   # `HamacaWeb.ReportFlow`. Notes are a stream, which never re-renders on an assign change, so a
   # report or a Show anyway re-inserts that one comment.
+  #
+  # RE523 — the board owner also reports the open card's idea from the posted-by ⋯ (`kind: "card"`),
+  # when someone other than the owner posted it; a blockable poster adds "Also block" to the sent
+  # step (`"finish_report"`).
   def handle_event("open_report", %{"kind" => kind, "id" => id}, socket) do
-    case {ReportFlow.kind_param(kind), reportable_comment(socket, id)} do
-      {:comment, %Comment{} = comment} ->
-        {:noreply, ReportFlow.open(socket, %{kind: :comment, id: comment.id, quote: Moderation.excerpt(comment.body)})}
-
-      _forged ->
-        {:noreply, socket}
+    case ReportFlow.kind_param(kind) do
+      :comment -> {:noreply, open_comment_report(socket, id)}
+      :card -> {:noreply, open_card_report(socket, id)}
+      nil -> {:noreply, socket}
     end
   end
 
@@ -3766,12 +3779,71 @@ defmodule HamacaWeb.BoardLive do
 
   def handle_event("submit_report", %{"report" => params}, socket) do
     case ReportFlow.submit(socket, socket.assigns.current_scope.user, params) do
-      {:ok, socket} -> {:noreply, restream_comment(socket, socket.assigns.report_target.id)}
-      {:error, socket} -> {:noreply, socket}
+      # RE523 — only a reported comment re-renders; a card report collapses nothing here.
+      {:ok, %{assigns: %{report_target: %{kind: :comment, id: id}}} = socket} ->
+        {:noreply, restream_comment(socket, id)}
+
+      {_ok_or_error, socket} ->
+        {:noreply, socket}
     end
   end
 
   def handle_event("close_report", _params, socket), do: {:noreply, ReportFlow.close(socket)}
+
+  # RE523 — the owner's sent step: Done submits the form, and a ticked "Also block" blocks the
+  # reported idea's poster.
+  def handle_event("finish_report", params, socket) do
+    socket =
+      case ReportFlow.also_block_target_id(socket, params) do
+        id when is_integer(id) -> block_selected_poster(socket, %{"id" => id})
+        nil -> socket
+      end
+
+    {:noreply, ReportFlow.close(socket)}
+  end
+
+  # RE523 — the board owner's posted-by ⋯ in the drawer. Each acts on `@selected_card` (an `"id"`,
+  # when sent, must be that card's) and only for the owner (`owner_selected_card/2`);
+  # `Hamaca.Moderation` re-checks. No event announces the change, so this socket re-renders itself.
+  def handle_event("hide_from_public", params, socket) do
+    with %Card{} = card <- owner_selected_card(socket, params),
+         {:ok, hidden} <- Moderation.hide_from_public(socket.assigns.board, socket.assigns.current_scope.user, card) do
+      {:noreply, assign_public_visibility(socket, hidden)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("show_on_public", params, socket) do
+    with %Card{} = card <- owner_selected_card(socket, params),
+         {:ok, shown} <- Moderation.show_on_public(socket.assigns.board, socket.assigns.current_scope.user, card) do
+      {:noreply, assign_public_visibility(socket, shown)}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("confirm_block", params, socket) do
+    with %Card{} = card <- owner_selected_card(socket, params),
+         true <- poster_blockable?(socket.assigns),
+         %{} = poster <- card_requester(card) do
+      {:noreply, BlockFlow.open(socket, %{card_id: card.id, name: BlockFlow.poster_name(poster)})}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("cancel_block", _params, socket), do: {:noreply, BlockFlow.close(socket)}
+
+  def handle_event("block_poster", _params, socket) do
+    socket =
+      case socket.assigns.block_target do
+        %{card_id: card_id} -> block_selected_poster(socket, %{"id" => card_id})
+        nil -> socket
+      end
+
+    {:noreply, BlockFlow.close(socket)}
+  end
 
   def handle_event("show_reported", %{"id" => id}, socket) do
     case Integer.parse(to_string(id)) do
@@ -6037,6 +6109,7 @@ defmodule HamacaWeb.BoardLive do
       socket
       |> assign(:board, board)
       |> assign_read_only(board)
+      |> assign(:blocked_poster_ids, Moderation.blocked_user_ids(board))
       |> assign(:stage_groups, group_stages(board.stages))
       |> assign(:stage_flows, Flows.stage_flows(board))
       # RE429 — pulls-from / lands-on are derived from board order at read time, so a reorder,
@@ -7369,6 +7442,89 @@ defmodule HamacaWeb.BoardLive do
     |> stream(:conversation, comments, reset: true)
     |> assign(:note_ids, MapSet.new(comments, & &1.id))
     |> assign(:note_image_comments, Enum.filter(comments, &note_images?/1))
+  end
+
+  defp open_comment_report(socket, id) do
+    case reportable_comment(socket, id) do
+      %Comment{} = comment ->
+        ReportFlow.open(socket, %{kind: :comment, id: comment.id, quote: Moderation.excerpt(comment.body)})
+
+      nil ->
+        socket
+    end
+  end
+
+  # RE523 — the owner reports the open card's idea, posted by someone else; a blockable poster
+  # carries `block_name`, which offers "Also block" on the sent step.
+  defp open_card_report(socket, id) do
+    with %Card{posted_by_user_id: poster_id} = card when not is_nil(poster_id) <-
+           owner_selected_card(socket, %{"id" => id}),
+         true <- poster_id != socket.assigns.current_scope.user.id do
+      target = %{kind: :card, id: card.id, quote: card.title}
+
+      target =
+        case {poster_blockable?(socket.assigns), card_requester(card)} do
+          {true, %{} = poster} -> Map.put(target, :block_name, BlockFlow.poster_name(poster))
+          _ -> target
+        end
+
+      ReportFlow.open(socket, target)
+    else
+      _ -> socket
+    end
+  end
+
+  # RE523 — `@selected_card` when the viewer owns the board and `params`' `"id"` (if any) names it,
+  # else nil. Authorization for the drawer's owner events; `Hamaca.Moderation` re-checks.
+  defp owner_selected_card(%{assigns: %{board_owner?: true, selected_card: %Card{} = card}}, params) do
+    case Map.fetch(params, "id") do
+      :error -> card
+      {:ok, id} -> if to_string(id) == to_string(card.id), do: card
+    end
+  end
+
+  defp owner_selected_card(_socket, _params), do: nil
+
+  # RE523 — the ONE blockability check for the drawer: the owner, a blockable poster
+  # (`Moderation.blockable_poster?/3` against the board's members) not already blocked.
+  defp poster_blockable?(%{board_owner?: true, selected_card: %Card{} = card} = assigns) do
+    member_ids = MapSet.new(assigns.members, & &1.user_id)
+
+    Moderation.blockable_poster?(assigns.board, card, member_ids) and
+      not MapSet.member?(assigns.blocked_poster_ids, card.posted_by_user_id)
+  end
+
+  defp poster_blockable?(_assigns), do: false
+
+  # RE523 — after Hide / Show the drawer card carries its new hidden state, so the ⋯ flips.
+  defp assign_public_visibility(%{assigns: %{selected_card: %Card{} = card}} = socket, %Card{} = updated) do
+    assign(socket, :selected_card, %{card | hidden_at: updated.hidden_at, hidden_reason: updated.hidden_reason})
+  end
+
+  # RE523 — blocks the open card's poster (`params` as `owner_selected_card/2`), then re-reads the
+  # blocked set and re-inserts every board card they posted: board cards are streams, which never
+  # re-render on an assign change.
+  defp block_selected_poster(socket, params) do
+    %{board: board, current_scope: %{user: owner}} = socket.assigns
+
+    with %Card{} = card <- owner_selected_card(socket, params),
+         true <- poster_blockable?(socket.assigns),
+         {:ok, _block} <- Moderation.block(board, owner, card) do
+      socket
+      |> assign(:blocked_poster_ids, Moderation.blocked_user_ids(board))
+      |> restream_poster_cards(card.posted_by_user_id)
+    else
+      _ -> socket
+    end
+  end
+
+  defp restream_poster_cards(socket, poster_id) do
+    cards = Cards.list_cards(socket.assigns.board)
+    cards_by_stage = Enum.group_by(cards, & &1.stage_id)
+
+    cards
+    |> Enum.filter(&(&1.posted_by_user_id == poster_id))
+    |> Enum.reduce(socket, &upsert_card_stream(&2, &1, cards_by_stage))
   end
 
   # RE510 — the open card's comment `id` when the viewer may report it, else nil.

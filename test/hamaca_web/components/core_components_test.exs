@@ -311,6 +311,21 @@ defmodule HamacaWeb.CoreComponentsTest do
       assert doc |> LazyHTML.query(".card-requester") |> LazyHTML.attribute("title") == ["Requested by anon@x.co"]
     end
 
+    test "a blocked requester renders the ⊘ mark titled Blocked user, with no name (RE523)" do
+      doc = render_card(%{ref: "RE188", requester: :blocked, public: true})
+
+      requester = LazyHTML.query(doc, ".card-meta > :nth-child(2)")
+      assert LazyHTML.attribute(requester, "class") == ["card-requester"]
+      assert LazyHTML.attribute(requester, "data-requester") == ["blocked"]
+      assert LazyHTML.attribute(requester, "title") == ["Blocked user · via public board"]
+
+      mark = LazyHTML.query(requester, "span.grid.size-4.place-items-center.rounded-full.bg-base-300")
+      assert LazyHTML.attribute(mark, "class") == ["grid size-4 place-items-center rounded-full bg-base-300 text-[9px]"]
+      assert mark |> LazyHTML.text() |> String.trim() == "⊘"
+
+      refute doc |> LazyHTML.query("article") |> LazyHTML.text() =~ "Blocked user"
+    end
+
     test "no requester renders no requester avatar and keeps the ref first (RE500)" do
       doc = render_card(%{})
 
@@ -419,6 +434,27 @@ defmodule HamacaWeb.CoreComponentsTest do
       assert CoreComponents.card_requester(%Schemas.Card{created_by_user_id: nil, created_by_user: nil}) == :ai
       assert CoreComponents.card_requester(%{title: "plain"}) == :ai
       assert CoreComponents.card_requester(%Schemas.Card{created_by_user_id: 7}) == nil
+    end
+  end
+
+  describe "card_requester/2 (RE523)" do
+    @blocked_card %{
+      posted_by_user_id: 7,
+      created_by_user_id: 7,
+      created_by_user: %{name: "D", email: "d@x", avatar_url: nil}
+    }
+
+    test "answers :blocked when the poster is in the blocked set" do
+      assert CoreComponents.card_requester(@blocked_card, MapSet.new([7])) == :blocked
+    end
+
+    test "answers the requester when nobody is blocked" do
+      assert CoreComponents.card_requester(@blocked_card, MapSet.new()) == @blocked_card.created_by_user
+    end
+
+    test "falls back to card_requester/1 for a plain map without a poster" do
+      plain = %{title: "plain"}
+      assert CoreComponents.card_requester(plain, MapSet.new([7])) == CoreComponents.card_requester(plain)
     end
   end
 
@@ -2878,6 +2914,48 @@ defmodule HamacaWeb.CoreComponentsTest do
         |> List.first()
 
       assert label =~ "font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-base-content/60"
+    end
+  end
+
+  describe "card_drawer/1 posted-by line (RE523)" do
+    defp posted_by_doc(extra) do
+      card = %{posted_by_user_id: 5, created_by_user: %{name: "Dana V.", email: "dana@x.co", avatar_url: nil}}
+
+      (&CoreComponents.card_drawer/1)
+      |> render_component(drawer_attrs(card, Map.merge(%{board_owner?: false}, extra)))
+      |> LazyHTML.from_fragment()
+    end
+
+    test "a public card's line renders for a non-owner, with no ⋯" do
+      doc = posted_by_doc(%{})
+
+      line = LazyHTML.query(doc, "#card-drawer-posted-by")
+      assert LazyHTML.attribute(line, "class") == ["mt-1 flex items-center gap-2 text-xs text-base-content/55"]
+      assert line |> LazyHTML.text() |> String.split() |> Enum.join(" ") =~ "Posted from the public board by Dana V."
+      assert doc |> LazyHTML.query("#card-drawer-poster-menu") |> Enum.count() == 0
+    end
+
+    test "a blocked poster reads as the ⊘ mark and an italic Blocked user" do
+      doc = posted_by_doc(%{blocked_poster_ids: MapSet.new([5])})
+
+      line = LazyHTML.query(doc, "#card-drawer-posted-by")
+      mark = LazyHTML.query(line, "span.grid.size-5.place-items-center.rounded-full.bg-base-300")
+      assert mark |> LazyHTML.text() |> String.trim() == "⊘"
+      assert line |> LazyHTML.query("span.italic") |> LazyHTML.text() |> String.trim() == "Blocked user"
+      refute LazyHTML.text(line) =~ "Dana"
+    end
+
+    test "a blocked poster's Requested by rail reads Blocked user with no email" do
+      doc = posted_by_doc(%{blocked_poster_ids: MapSet.new([5])})
+
+      rail = LazyHTML.query(doc, "#card-drawer-requested-by")
+      mark = LazyHTML.query(rail, "span.grid.size-7.place-items-center.rounded-full.bg-base-300.text-xs")
+      assert mark |> LazyHTML.text() |> String.trim() == "⊘"
+
+      assert rail |> LazyHTML.query("span.rail-requester-name.italic") |> LazyHTML.text() |> String.trim() ==
+               "Blocked user"
+
+      refute LazyHTML.text(rail) =~ "dana@x.co"
     end
   end
 
@@ -7594,6 +7672,92 @@ defmodule HamacaWeb.CoreComponentsTest do
 
       other = [step: :sent, sla_hours: 7] |> render_report_modal() |> LazyHTML.from_fragment()
       assert other |> LazyHTML.query("#report-sent") |> LazyHTML.text() =~ "within 7 hours"
+    end
+
+    test "the owner's sent step (RE523) offers an unchecked Also block and submits finish_report" do
+      doc =
+        [step: :sent, target: %{kind: :card, id: 1, quote: "x", block_name: "Dana V."}]
+        |> render_report_modal()
+        |> LazyHTML.from_fragment()
+
+      form = LazyHTML.query(doc, "form#report-sent-form")
+      assert LazyHTML.attribute(form, "phx-submit") == ["finish_report"]
+
+      sent = doc |> LazyHTML.query("#report-sent") |> LazyHTML.text()
+      assert sent =~ "The Hamaca team reviews every report within 24 hours."
+      refute sent =~ "hidden for you"
+
+      box = LazyHTML.query(doc, "input#report-also-block[type=checkbox]")
+      assert Enum.count(box) == 1
+      assert LazyHTML.attribute(box, "class") == ["checkbox checkbox-sm checkbox-warning mt-0.5"]
+      assert LazyHTML.attribute(box, "name") == ["also_block"]
+      assert LazyHTML.attribute(box, "value") == ["true"]
+      assert LazyHTML.attribute(box, "checked") == []
+
+      label = LazyHTML.query(doc, "label:has(#report-also-block)")
+
+      assert LazyHTML.attribute(label, "class") == [
+               "mt-4 flex items-start gap-3 rounded-lg border border-base-300 p-3 text-sm"
+             ]
+
+      assert label |> LazyHTML.query("span.font-semibold") |> LazyHTML.text() |> String.trim() == "Also block Dana V."
+
+      assert label |> LazyHTML.query("span.text-xs.text-base-content\\/60") |> LazyHTML.text() |> String.trim() ==
+               "They won't be able to post or vote here, and their ideas are hidden."
+
+      done = LazyHTML.query(doc, "#report-sent-form #report-done")
+      assert LazyHTML.attribute(done, "type") == ["submit"]
+      assert LazyHTML.attribute(done, "phx-click") == []
+      assert LazyHTML.attribute(done, "class") == ["btn btn-primary btn-sm"]
+    end
+
+    test "without block_name the sent step keeps RE510's Done and no form" do
+      doc = [step: :sent] |> render_report_modal() |> LazyHTML.from_fragment()
+
+      assert LazyHTML.attribute(LazyHTML.query(doc, "#report-done"), "phx-click") == ["close_report"]
+      assert doc |> LazyHTML.query("#report-sent-form") |> Enum.count() == 0
+      assert doc |> LazyHTML.query("#report-also-block") |> Enum.count() == 0
+    end
+  end
+
+  describe "block_confirm_modal/1 (RE523)" do
+    test "asks to block the poster from the board, lists what happens and offers Cancel / Block" do
+      html = render_component(&CoreComponents.block_confirm_modal/1, name: "Dana V.", board_name: "Acme Roadmap")
+      doc = LazyHTML.from_fragment(html)
+
+      modal = LazyHTML.query(doc, "#block-confirm-modal.modal.modal-open")
+      assert Enum.count(modal) == 1
+      assert LazyHTML.attribute(modal, "role") == ["dialog"]
+      assert doc |> LazyHTML.query("#block-confirm-modal .modal-box.p-6") |> Enum.count() == 1
+
+      h3 = LazyHTML.query(doc, "#block-confirm-modal h3.text-lg.font-semibold")
+      assert h3 |> LazyHTML.text() |> String.trim() == "Block Dana V. from Acme Roadmap?"
+
+      items =
+        doc
+        |> LazyHTML.query("#block-confirm-modal ul.mt-3.list-disc.pl-5.text-sm.space-y-1 li")
+        |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+      assert items == [
+               "They can't post ideas or vote on the public board.",
+               "Their public ideas and comments are hidden.",
+               "Cards they posted stay on your board, shown as “Blocked user”."
+             ]
+
+      assert doc |> LazyHTML.query("#block-confirm-modal p.mt-3.text-xs") |> LazyHTML.text() |> String.trim() ==
+               "They won't be told why. You can unblock in Board settings → Public board."
+
+      submit = LazyHTML.query(doc, "#block-confirm-modal .mt-5.flex.justify-end.gap-2 #block-confirm-submit")
+      assert LazyHTML.attribute(submit, "class") == ["btn btn-warning btn-sm"]
+      assert LazyHTML.attribute(submit, "phx-click") == ["block_poster"]
+
+      cancel = LazyHTML.query(doc, "#block-confirm-cancel")
+      assert LazyHTML.attribute(cancel, "class") == ["btn btn-ghost btn-sm"]
+      assert LazyHTML.attribute(cancel, "phx-click") == ["cancel_block"]
+
+      assert LazyHTML.attribute(LazyHTML.query(doc, "#block-confirm-modal .modal-backdrop"), "phx-click") == [
+               "cancel_block"
+             ]
     end
   end
 
