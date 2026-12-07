@@ -206,6 +206,77 @@ defmodule Hamaca.ActivityTest do
     end
   end
 
+  describe "via Claude (RE520)" do
+    test "add_comment/2 with a via actor stores the user and via: :claude", %{card: card, user: user} do
+      assert {:ok, %Comment{} = comment} =
+               Activity.add_comment(card, %{actor: {:user, user.id, via: :claude}, body: "Mockups look good"})
+
+      assert comment.actor_type == :user
+      assert comment.user_id == user.id
+      assert comment.via == :claude
+      assert comment.user.name == "Ada Lovelace"
+      assert Repo.get!(Comment, comment.id).via == :claude
+    end
+
+    test "add_comment/2 with a direct user or the agent stores via: nil", %{card: card, user: user} do
+      assert {:ok, direct} = Activity.add_comment(card, %{actor: {:user, user.id}, body: "direct"})
+      assert {:ok, agent} = Activity.add_comment(card, %{actor: :agent, body: "agent"})
+
+      assert direct.via == nil
+      assert agent.via == nil
+      assert Repo.get!(Comment, direct.id).via == nil
+      assert Repo.get!(Comment, agent.id).via == nil
+    end
+
+    test "log/3 with a via actor stores the user and via: :claude", %{card: card, user: user} do
+      assert {:ok, entry} = Activity.log(card, %{type: :moved, actor: {:user, user.id, via: :claude}})
+
+      assert entry.actor_type == :user
+      assert entry.user_id == user.id
+      assert entry.via == :claude
+      assert Repo.get!(Schemas.Activity, entry.id).via == :claude
+    end
+
+    test "log/3 with a direct user stores via: nil", %{card: card, user: user} do
+      assert {:ok, entry} = Activity.log(card, %{type: :moved, actor: {:user, user.id}})
+
+      assert entry.via == nil
+      assert Repo.get!(Schemas.Activity, entry.id).via == nil
+    end
+
+    test "the via closed set is defined once on Schemas.Activity" do
+      assert Schemas.Activity.vias() == [:claude]
+      assert Ecto.Enum.values(Schemas.Activity, :via) == Schemas.Activity.vias()
+      assert Ecto.Enum.values(Comment, :via) == Schemas.Activity.vias()
+      assert {:parameterized, {Ecto.Enum, _}} = Comment.__schema__(:type, :via)
+    end
+  end
+
+  describe "add_comment_with_entry/2 (RE520)" do
+    test "posts the comment and logs one :commented entry with the same actor", %{card: card, user: user} do
+      assert {:ok, %Comment{} = comment} =
+               Activity.add_comment_with_entry(card, %{actor: {:user, user.id, via: :claude}, body: "Hi"})
+
+      assert comment.via == :claude
+      assert comment.body == "Hi"
+
+      assert [%Schemas.Activity{} = entry] = Enum.filter(Activity.list_activity(card), &(&1.type == :commented))
+      assert entry.actor_type == :user
+      assert entry.user_id == user.id
+      assert entry.via == :claude
+      assert entry.meta == %{}
+    end
+
+    test "a blank body writes neither a comment nor a :commented entry", %{card: card, user: user} do
+      assert {:error, %Ecto.Changeset{} = changeset} =
+               Activity.add_comment_with_entry(card, %{actor: {:user, user.id, via: :claude}, body: "  "})
+
+      assert errors_on(changeset).body != []
+      assert Repo.aggregate(from(c in Comment, where: c.card_id == ^card.id), :count) == 0
+      refute Enum.any?(Activity.list_activity(card), &(&1.type == :commented))
+    end
+  end
+
   describe "log/2" do
     test "persists an entry with type, meta, and actor, user preloaded", %{card: card, user: user} do
       assert {:ok, %Schemas.Activity{} = entry} =

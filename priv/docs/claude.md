@@ -49,10 +49,14 @@ Claude acts as you, and only on boards you're a member of. It can:
 - list your boards, and how many cards wait on you on each one;
 - sum up a board: what's waiting on you, what agents are working on, and what shipped this week;
 - list everything waiting on you across your boards, oldest first;
-- show one card: its stage, status, who has the baton, a spec excerpt and recent activity.
+- show one card: its stage, status, who has the baton, a spec excerpt and recent activity;
+- add a card. Claude always asks which board and which stage it goes in, and shows you the
+  title and description before adding it;
+- comment on a card.
 
-For now Claude can only read. It can't create cards, comment, approve, reject, answer
-questions or move cards. You still do those on the board or in the Hamaca app.
+Everything Claude adds is recorded as you, marked **via Claude** on the card. Claude can't
+approve, reject, answer questions or move cards. Ask, and it gives you the card's link so you
+can do it on the board or in the Hamaca app.
 
 ## Disconnecting
 

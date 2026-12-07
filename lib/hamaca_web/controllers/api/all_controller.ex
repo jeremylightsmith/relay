@@ -25,7 +25,8 @@ defmodule HamacaWeb.Api.AllController do
   def create(conn, params) do
     with {:ok, board} <- resolve_board(conn.assigns.current_user, params["board"]),
          :ok <- writable(board),
-         {:ok, stage} <- resolve_intake_stage(board, params["stage"]),
+         # Top-level stages only — substages are gates (RLY-126 decision 2); RE520 moved the rule.
+         {:ok, stage} <- Boards.get_intake_stage(board, params["stage"]),
          {:ok, attrs} <- create_attrs(params),
          {:ok, card} <- Cards.create_card(stage, attrs, conn.assigns.actor) do
       conn
@@ -133,20 +134,6 @@ defmodule HamacaWeb.Api.AllController do
   end
 
   defp resolve_board(_user, _slug), do: {:error, :not_found}
-
-  # Stage by name among the board's TOP-LEVEL stages only: substages (Code:Review …) are
-  # gates, not intake points (RLY-126 decision 2), so their names are invalid here.
-  defp resolve_intake_stage(board, name) when is_binary(name) do
-    board
-    |> Boards.list_stages()
-    |> Enum.find(&(is_nil(&1.parent_id) and &1.name == name))
-    |> case do
-      nil -> {:error, :invalid_stage}
-      stage -> {:ok, stage}
-    end
-  end
-
-  defp resolve_intake_stage(_board, _name), do: {:error, :invalid_stage}
 
   # Blank/missing title is 422 (spec), mirroring reject's missing_note — the generic
   # changeset fallback would 400.

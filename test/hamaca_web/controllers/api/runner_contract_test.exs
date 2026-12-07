@@ -524,6 +524,19 @@ defmodule HamacaWeb.Api.RunnerContractTest do
     assert document["note_images"]["image"] == ["download_path", "filename", "url"]
     assert "images" in document["note_images"]["comment_entry"]
     assert "origin" in document["note_images"]["comment_entry"]
+    # RE520 — every timeline entry carries `via` ("claude" or nil); `./hamaca` ignores it.
+    assert "via" in document["note_images"]["comment_entry"]
+
+    assert document["note_images"]["comment_entry"] == [
+             "author",
+             "body",
+             "images",
+             "inserted_at",
+             "kind",
+             "origin",
+             "via"
+           ]
+
     assert note_entry["origin"] == %{"kind" => "answer", "question" => 2}
     assert document["note_images"]["origin_kinds"] == ["answer", "rejection"]
     assert document["version"] == 15

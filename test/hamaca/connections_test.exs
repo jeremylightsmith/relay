@@ -512,17 +512,21 @@ defmodule Hamaca.ConnectionsTest do
       assert hd(Connections.capabilities(0).can).title == "Read your boards"
     end
 
-    test "has exactly one can entry and the fixed cannot line" do
-      %{can: can, cannot: cannot} = Connections.capabilities(7)
+    # RE520 scenario 15
+    test "read, add cards and comment, the fixed cannot line, and the recorded-as-you line" do
+      %{can: can, cannot: cannot, recorded: recorded} = Connections.capabilities(7)
 
-      assert [
-               %{
-                 icon: "hero-eye",
-                 detail: ": cards, comments and who has the baton. Boards you join later are included too."
-               }
-             ] = can
+      assert Enum.map(can, & &1.key) == [:read, :add_cards, :comment]
+      assert Enum.map(can, & &1.title) == ["Read all 7 of your boards", "Add cards", "Comment on cards"]
+
+      assert Enum.map(can, & &1.detail) == [
+               ": cards, comments and who has the baton. Boards you join later are included too.",
+               " after asking you which board and stage",
+               ""
+             ]
 
       assert cannot == "Claude can't approve, reject, answer questions or move cards. Those stay with you in Hamaca."
+      assert recorded == "Everything Claude does is recorded as you, marked \"via Claude\"."
     end
   end
 

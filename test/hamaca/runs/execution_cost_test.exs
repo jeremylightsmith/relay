@@ -19,6 +19,8 @@ defmodule Hamaca.Runs.ExecutionCostTest do
     stage = Enum.find(board.stages, &(&1.name == "Next up"))
     {:ok, card} = Hamaca.Cards.create_card(stage, %{title: "Priced work"})
     start_engine!()
+    # The boot task must not adopt a run this test starts before the test dispatches it.
+    await_engine_boot!()
     %{board: board, flow: flow, card: card, stage: stage}
   end
 

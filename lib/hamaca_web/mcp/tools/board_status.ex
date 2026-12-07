@@ -37,7 +37,7 @@ defmodule HamacaWeb.Mcp.Tools.BoardStatus do
   end
 
   @impl true
-  def call(user, %{"board" => query}) when is_binary(query) do
+  def call(user, _actor, %{"board" => query}) when is_binary(query) do
     case Boards.resolve_board(user, query) do
       {:ok, board} ->
         now = DateTime.utc_now()
@@ -48,7 +48,7 @@ defmodule HamacaWeb.Mcp.Tools.BoardStatus do
     end
   end
 
-  def call(_user, _args), do: {:error, "board is required: pass the board's name, key or slug."}
+  def call(_user, _actor, _args), do: {:error, "board is required: pass the board's name, key or slug."}
 
   defp render(board, %{waiting: waiting, working: working, shipped: shipped}, now) do
     summary =

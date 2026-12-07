@@ -5,7 +5,10 @@ defmodule Hamaca.Activity do
   every meaningful card change (MMF 07).
 
   An "actor" is either the single Hamaca AI agent (`:agent`) or a user
-  (`{:user, user_id}`) — the same concept `Hamaca.Cards` uses for owners.
+  (`{:user, user_id}`) — the same concept `Hamaca.Cards` uses for owners. RE520 — a user
+  acting through Claude (the MCP server) is `{:user, user_id, via: :claude}`: attributed to the
+  user like `{:user, user_id}`, with the `via` (one of `Schemas.Activity.vias/0`) stored on the
+  comment / activity entry it writes. Every other actor stores `via: nil`.
   This context never calls `Hamaca.Cards`; `Cards` depends on it to log.
   """
 
@@ -20,10 +23,21 @@ defmodule Hamaca.Activity do
   alias Schemas.Comment
 
   @images_not_on_card "must be images uploaded to this card"
+  # RE520 — read at compile time so split_actor/1 can guard on the one closed set.
+  @vias Schemas.Activity.vias()
+
+  @typedoc """
+  Who a comment or entry is attributed to: the Hamaca AI agent, a user acting directly, or
+  (RE520) a user acting through a channel such as Claude — stored as `via`.
+  """
+  @type actor ::
+          :agent
+          | {:user, pos_integer()}
+          | {:user, pos_integer(), [via: Schemas.Activity.via()]}
 
   @doc """
   Posts a comment on `card` from `attrs` — `:actor`
-  (`:agent | {:user, user_id}`, programmatic), `:body` (the only
+  (`t:actor/0`, programmatic; a via actor stores `via`, any other `via: nil`), `:body` (the only
   user-supplied text), an optional `:kind`
   (`:comment | :question | :changes_requested | :steer`, programmatic, defaults to
   `:comment`), and (RE427) optional `:image_ids` — ids of image attachments
@@ -39,7 +53,7 @@ defmodule Hamaca.Activity do
   broadcast only once it and its image links are committed.
   """
   def add_comment(%Card{} = card, %{actor: actor} = attrs) do
-    {actor_type, user_id} = split_actor(actor)
+    {actor_type, user_id, via} = split_actor(actor)
     {origin, origin_question} = split_origin(Map.get(attrs, :origin))
     image_ids = attrs |> Map.get(:image_ids, []) |> Enum.uniq()
 
@@ -49,7 +63,8 @@ defmodule Hamaca.Activity do
       user_id: user_id,
       kind: Map.get(attrs, :kind, :comment),
       origin: origin,
-      origin_question: origin_question
+      origin_question: origin_question,
+      via: via
     }
 
     changeset =
@@ -62,6 +77,20 @@ defmodule Hamaca.Activity do
     changeset
     |> insert_with_images(card, image_ids)
     |> broadcast_appended(card, true)
+  end
+
+  @doc """
+  Posts a comment like `add_comment/2` (same `attrs`) and, once it is committed, logs a
+  `:commented` activity entry (`meta: %{}`) with the **same actor** — so the card's Activity
+  tab records the note too (RE520, the MCP `add_comment` tool). Returns the comment. A comment
+  that fails validation writes nothing, entry included.
+  """
+  @spec add_comment_with_entry(Card.t(), map()) :: {:ok, Comment.t()} | {:error, Ecto.Changeset.t()}
+  def add_comment_with_entry(%Card{} = card, %{actor: actor} = attrs) do
+    with {:ok, comment} <- add_comment(card, attrs),
+         {:ok, _entry} <- log(card, %{type: :commented, actor: actor, meta: %{}}) do
+      {:ok, comment}
+    end
   end
 
   defp split_origin(nil), do: {nil, nil}
@@ -124,7 +153,7 @@ defmodule Hamaca.Activity do
   @doc """
   Appends an activity entry to `card`'s log from `attrs` — `:type`
   (`:created | :moved | :status_changed | :owners_changed | :commented | :approved | :rejected | :needs_input | :input_answered`),
-  `:actor` (`:agent | {:user, user_id}`), optional `:meta` (a map
+  `:actor` (`t:actor/0`; a via actor stores `via`, any other `via: nil`), optional `:meta` (a map
   with STRING keys and primitive values, stored as jsonb; defaults to
   `%{}`), and optional `:text` (the rendered line for `:action` rows —
   RLY-148's Retry writes `"retry requested"`; defaults to nil) — returning
@@ -137,7 +166,7 @@ defmodule Hamaca.Activity do
   """
   @spec log(Card.t(), map(), keyword()) :: {:ok, Schemas.Activity.t()} | {:error, Ecto.Changeset.t()}
   def log(%Card{} = card, %{type: type, actor: actor} = attrs, opts \\ []) do
-    {actor_type, user_id} = split_actor(actor)
+    {actor_type, user_id, via} = split_actor(actor)
     broadcast? = Keyword.get(opts, :broadcast, true)
 
     %Schemas.Activity{
@@ -146,7 +175,8 @@ defmodule Hamaca.Activity do
       meta: Map.get(attrs, :meta, %{}),
       text: Map.get(attrs, :text),
       actor_type: actor_type,
-      user_id: user_id
+      user_id: user_id,
+      via: via
     }
     |> Schemas.Activity.changeset()
     |> Repo.insert()
@@ -280,8 +310,10 @@ defmodule Hamaca.Activity do
 
   defp broadcast_appended(result, _card, _broadcast?), do: result
 
-  defp split_actor(:agent), do: {:agent, nil}
-  defp split_actor({:user, user_id}) when is_integer(user_id), do: {:user, user_id}
+  defp split_actor(:agent), do: {:agent, nil, nil}
+  defp split_actor({:user, user_id}) when is_integer(user_id), do: {:user, user_id, nil}
+
+  defp split_actor({:user, user_id, [via: via]}) when is_integer(user_id) and via in @vias, do: {:user, user_id, via}
 
   defp preload_user({:ok, record}), do: {:ok, Repo.preload(record, :user)}
   defp preload_user({:error, changeset}), do: {:error, changeset}

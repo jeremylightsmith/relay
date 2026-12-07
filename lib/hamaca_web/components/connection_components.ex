@@ -14,7 +14,9 @@ defmodule HamacaWeb.ConnectionComponents do
     required: true,
     doc: ~s(the id prefix: the list is "<id>-capabilities", the can't element "<id>-cannot")
 
-  attr :capabilities, :map, required: true, doc: "`Hamaca.Connections.capabilities/1`'s `%{can: [...], cannot: ...}`"
+  attr :capabilities, :map,
+    required: true,
+    doc: "`Hamaca.Connections.capabilities/1`'s map — its `can` and `cannot` render here"
 
   attr :variant, :atom,
     values: [:consent, :list],
@@ -27,7 +29,7 @@ defmodule HamacaWeb.ConnectionComponents do
     ~H"""
     <ul id={"#{@id}-capabilities"} class="mt-2 space-y-2.5 text-sm">
       <li :for={item <- @capabilities.can} class="claude-can flex items-start gap-2.5">
-        <.icon name={item.icon} class="size-4 mt-0.5 shrink-0 text-base-content/65" />
+        <.icon name={capability_icon(item.key)} class="size-4 mt-0.5 shrink-0 text-base-content/65" />
         <span><span class="font-medium">{item.title}</span>{item.detail}</span>
       </li>
     </ul>
@@ -58,6 +60,12 @@ defmodule HamacaWeb.ConnectionComponents do
     </ul>
     """
   end
+
+  # Each can bullet's consent icon, by the domain's capability key. The hero-* literals must live
+  # under lib/hamaca_web: Tailwind's heroicons plugin only generates the classes it finds there.
+  defp capability_icon(:read), do: "hero-eye"
+  defp capability_icon(:add_cards), do: "hero-plus-circle"
+  defp capability_icon(:comment), do: "hero-chat-bubble-left"
 
   @doc "The client's self-declared name, or a neutral stand-in when it gave none."
   @spec client_label(String.t() | nil) :: String.t()

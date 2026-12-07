@@ -24,7 +24,7 @@ defmodule HamacaWeb.Mcp.Tools.NeedsMe do
   def input_schema, do: %{type: "object", properties: %{}}
 
   @impl true
-  def call(user, _args) do
+  def call(user, _actor, _args) do
     case Cards.needs_you_feed(user) do
       [] -> {:ok, "Nothing is waiting on you right now."}
       rows -> {:ok, render(rows, DateTime.utc_now())}

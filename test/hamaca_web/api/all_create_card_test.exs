@@ -115,6 +115,34 @@ defmodule HamacaWeb.Api.AllCreateCardTest do
            |> get_in(["error", "code"]) == "invalid_stage"
   end
 
+  test "201 matches the stage name case-insensitively — the shared Boards rule (RE520)", %{conn: conn, user: user} do
+    {board, backlog, _review} = board_with_stages(user)
+
+    body =
+      conn
+      |> post(~p"/api/all/cards", %{board: board.slug, stage: "backlog", title: "lower case"})
+      |> json_response(201)
+      |> Map.fetch!("data")
+
+    assert body["title"] == "lower case"
+    assert Hamaca.Repo.get_by!(Schemas.Card, board_id: board.id, title: "lower case").stage_id == backlog.id
+  end
+
+  test "a card created here has a :created entry with via: nil (RE520)", %{conn: conn, user: user} do
+    {board, _backlog, _review} = board_with_stages(user)
+
+    conn
+    |> post(~p"/api/all/cards", %{board: board.slug, stage: "Backlog", title: "direct"})
+    |> json_response(201)
+
+    card = Hamaca.Repo.get_by!(Schemas.Card, board_id: board.id, title: "direct")
+
+    assert [%Schemas.Activity{via: nil, user_id: user_id}] =
+             card |> Activity.list_activity() |> Enum.filter(&(&1.type == :created))
+
+    assert user_id == user.id
+  end
+
   test "401 without a bearer token" do
     conn = post(build_conn(), ~p"/api/all/cards", %{board: "alpha", stage: "Backlog", title: "x"})
     assert conn.status == 401

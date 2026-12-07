@@ -304,7 +304,8 @@
       "images",
       "inserted_at",
       "kind",
-      "origin"
+      "origin",
+      "via"
     ],
     "image": [
       "download_path",

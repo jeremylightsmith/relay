@@ -45,10 +45,17 @@ Hamaca hosts **one remote MCP server** at `/mcp`. It is the same for every Claud
   It never uses or mints a board key. Membership is the only access rule, and a board the
   person can't see is indistinguishable from a missing one.
 - **Scope is fixed.** Every connection can read every board the person is a member of,
-  including boards joined later. There is no per-board or per-permission choice. The consent
-  screen renders what a connection can and can't do from `Connections.capabilities/1`, the one
-  definition. A connection can never approve, reject, answer or move a card. Those decisions
-  stay with the person in Hamaca.
+  including boards joined later, and (RE520) add cards and comment on them. Adding a card always
+  asks where it goes: `add_card` requires a `stage` the person chose (from `list_stages`), and an
+  ambiguous board name is asked about first. There is no per-board or per-permission choice. The
+  consent screen renders what a connection can and can't do — and that everything it does is
+  recorded as the person, marked "via Claude" — from `Connections.capabilities/1`, the one
+  definition. A connection can never approve, reject, answer or move a card: no such tool
+  exists. Those decisions stay with the person in Hamaca.
+- **Writes are attributed to the person, marked "via Claude".** `/mcp` acts as
+  `{:user, id, via: :claude}`, so every card, comment and activity entry it writes is the
+  person's, with `via: :claude` stored beside it (RE520). `initialize` returns `instructions`
+  that tell the model to ask for the stage, confirm before creating, and link every card.
 - **Registration is bounded by payload caps** (`Connections.registration_limits/0`: the number
   and length of redirect URIs and the length of the client name). Redirect URIs must be
   `https://` or loopback `http://`, with no fragment, and they match exactly at authorize time.
@@ -73,6 +80,9 @@ How the endpoints behave is described in [`docs/architecture/domain.md`](../arch
   expired-session Allow / Cancel (which go through `/auth/google` to Google sign-in).
 - `/oauth/token` and `/oauth/register` stay out of `ApiLogger` (token params carry codes and
   refresh tokens) and out of `:accepts` (clients send `*/*`, form bodies or no `Accept`).
+- A write through Claude is indistinguishable from a direct one except for its `via` marker, so
+  the card timeline shows it (the `VIA CLAUDE` tag); a paused board refuses Claude's writes like
+  any other write.
 - Stateless JSON mode rules out server-initiated messages (progress, sampling, notifications).
   Adding them later means adding SSE and session state.
 - Without a rate limiter, anyone can register clients. Each registration is small and capped,

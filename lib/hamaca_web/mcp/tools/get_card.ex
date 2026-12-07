@@ -1,8 +1,8 @@
 defmodule HamacaWeb.Mcp.Tools.GetCard do
   @moduledoc """
   `get_card` (RE519): one card by ref — where it is, who holds the baton, its description, a spec
-  excerpt and its recent activity. Resolved through `Hamaca.Cards.resolve_ref/3`, so a card on a
-  board the user isn't a member of reads exactly like a missing one.
+  excerpt and its recent activity. Resolved through `HamacaWeb.Mcp.Format.resolve_card/3`, so a
+  card on a board the user isn't a member of reads exactly like a missing one.
   """
 
   @behaviour HamacaWeb.Mcp.Tool
@@ -43,40 +43,13 @@ defmodule HamacaWeb.Mcp.Tools.GetCard do
   end
 
   @impl true
-  def call(user, %{"ref" => ref} = args) when is_binary(ref) do
-    case args["board"] do
-      query when is_binary(query) ->
-        case Boards.resolve_board(user, query) do
-          {:ok, board} -> lookup(user, ref, board)
-          {:error, choice} -> {:error, Format.board_choice_error(query, choice)}
-        end
-
-      _no_board ->
-        lookup(user, ref, nil)
+  def call(user, _actor, %{"ref" => ref} = args) when is_binary(ref) do
+    with {:ok, board, card} <- Format.resolve_card(user, ref, args["board"]) do
+      {:ok, render(board, card, DateTime.utc_now())}
     end
   end
 
-  def call(_user, _args), do: {:error, "ref is required: pass the card's ref, e.g. RE519."}
-
-  defp lookup(user, ref, board) do
-    case Cards.resolve_ref(user, ref, board && board.slug) do
-      {:ok, board, card} -> {:ok, render(board, card, DateTime.utc_now())}
-      {:error, :not_found} when is_nil(board) -> {:error, "No card #{ref} on your boards."}
-      {:error, :not_found} -> {:error, "No card #{ref} on #{Format.board_label(board)}."}
-      {:error, :ambiguous_ref} -> {:error, ambiguous(user, ref)}
-    end
-  end
-
-  defp ambiguous(user, ref) do
-    boards =
-      user
-      |> Boards.list_boards()
-      |> Enum.uniq_by(& &1.id)
-      |> Enum.filter(&match?({:ok, _board, _card}, Cards.resolve_ref(user, ref, &1.slug)))
-
-    "#{ref} is on more than one of your boards: #{Format.labels(boards)}. Which one? " <>
-      "Ask again with `board` set to one of: #{boards |> Enum.map(& &1.slug) |> Enum.sort() |> Enum.join(", ")}."
-  end
+  def call(_user, _actor, _args), do: {:error, "ref is required: pass the card's ref, e.g. RE519."}
 
   defp render(board, card, now) do
     ref = Cards.ref(board, card)

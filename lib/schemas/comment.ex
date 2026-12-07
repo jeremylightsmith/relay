@@ -21,6 +21,10 @@ defmodule Schemas.Comment do
 
   RE510 — `hidden_at` / `hidden_reason` hide the comment for everyone once it is moderated;
   programmatic (`Hamaca.Moderation`), never cast.
+
+  RE520 — `via` (one of `Schemas.Activity.vias/0`, or nil) marks a comment a user posted through
+  Claude (the MCP server); nil for a direct one. Set from the actor by `Hamaca.Activity`, never
+  cast.
   """
 
   use Ecto.Schema
@@ -43,6 +47,8 @@ defmodule Schemas.Comment do
     # written only by Hamaca.Moderation.
     field :hidden_at, :utc_datetime
     field :hidden_reason, Ecto.Enum, values: Schemas.ContentReport.hidden_reasons()
+    # RE520 — nil for a direct comment. Never cast — set from the actor by Hamaca.Activity.
+    field :via, Ecto.Enum, values: Schemas.Activity.vias()
 
     belongs_to :card, Schemas.Card
     belongs_to :user, Schemas.User

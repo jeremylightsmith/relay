@@ -133,7 +133,8 @@ defmodule HamacaWeb.Api.CardJSON do
       author: author(c),
       inserted_at: c.inserted_at,
       images: Enum.map(c.images, &note_image/1),
-      origin: origin(c)
+      origin: origin(c),
+      via: via(c.via)
     }
   end
 
@@ -143,8 +144,21 @@ defmodule HamacaWeb.Api.CardJSON do
   # print `action {}`; `meta: %{}` is correct by design and is NOT the bug (RLY-177).
   # Fixing it in the serializer also fixes rows already stored.
   defp entry(%Schemas.Activity{} = a) do
-    %{kind: "activity", type: a.type, text: a.text, meta: a.meta, author: author(a), inserted_at: a.inserted_at}
+    %{
+      kind: "activity",
+      type: a.type,
+      text: a.text,
+      meta: a.meta,
+      author: author(a),
+      inserted_at: a.inserted_at,
+      via: via(a.via)
+    }
   end
+
+  # RE520 — "claude" for an entry a user wrote through the MCP server, nil for a direct one.
+  # Always present on both entry kinds; `./hamaca` ignores it.
+  defp via(nil), do: nil
+  defp via(via), do: Atom.to_string(via)
 
   defp origin(%Schemas.Comment{origin: nil}), do: nil
   defp origin(%Schemas.Comment{origin: :answer, origin_question: question}), do: %{kind: "answer", question: question}

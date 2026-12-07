@@ -5,7 +5,9 @@ defmodule Hamaca.Cards do
 
   An "actor" is either the single Hamaca AI agent (`:agent`) or a user
   (`{:user, user_id}`) — the same concept later reused for comments
-  (MMF 07) and API attribution (MMF 09).
+  (MMF 07) and API attribution (MMF 09). RE520 — `{:user, user_id, via: :claude}` is a user
+  acting through Claude (the MCP server): `create_card/3` attributes the card to the user and
+  its `:created` entry stores the via (`Hamaca.Activity.actor/0`).
   """
 
   use Boundary,
@@ -52,8 +54,8 @@ defmodule Hamaca.Cards do
 
   require Stage
 
-  @typedoc "Who a change is attributed to: the Hamaca AI agent or a user."
-  @type actor :: :agent | {:user, pos_integer()}
+  @typedoc "Who a change is attributed to: the Hamaca AI agent or a user (RE520: optionally via Claude)."
+  @type actor :: Activity.actor()
 
   # Approve/reject append the card to the bottom of the target stage;
   # move_card/4 clamps this into range.
@@ -106,7 +108,7 @@ defmodule Hamaca.Cards do
 
   @doc """
   Creates a card in `stage` from user-supplied `attrs` (`:title`, optional
-  `:tag`), attributed to `actor` (`:agent | {:user, user_id}`, defaults to
+  `:tag`), attributed to `actor` (`:agent | {:user, user_id} | {:user, user_id, via: :claude}`, defaults to
   `:agent` — the API identity; web callers pass the signed-in user),
   returning `{:ok, card}` or `{:error, changeset}`.
 
@@ -2235,6 +2237,31 @@ defmodule Hamaca.Cards do
   end
 
   @doc """
+  The board's non-archived (`archived_at IS NULL`) card count per **top-level** column (RE520),
+  keyed by stage id: a card on a substage (a review / done lane) counts toward its parent column.
+  Every top-level stage has a key, `0` when empty; substages never do. One grouped count, then
+  an in-memory roll-up of children onto their parents.
+  """
+  @spec column_card_counts(Board.t()) :: %{pos_integer() => non_neg_integer()}
+  def column_card_counts(%Board{id: board_id} = board) do
+    per_stage =
+      from(c in Card,
+        where: c.board_id == ^board_id and is_nil(c.archived_at),
+        group_by: c.stage_id,
+        select: {c.stage_id, count(c.id)}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    stages = Boards.list_stages(board)
+    zeros = for %Stage{parent_id: nil, id: id} <- stages, into: %{}, do: {id, 0}
+
+    Enum.reduce(stages, zeros, fn %Stage{id: id} = stage, counts ->
+      Map.update!(counts, stage.parent_id || id, &(&1 + Map.get(per_stage, id, 0)))
+    end)
+  end
+
+  @doc """
   One summary row per board the user belongs to (RE376), in display order —
   `Boards.list_boards_for_display/1`: starred first, then A–Z (RE395) —
   `%{board, slug, name, key, updated_at, card_count, stage_count, ai_active?,
@@ -3697,6 +3724,7 @@ defmodule Hamaca.Cards do
 
   # RE500 — the requester is the creating user; an agent-created card has none.
   defp requester_id({:user, user_id}), do: user_id
+  defp requester_id({:user, user_id, _opts}), do: user_id
   defp requester_id(:agent), do: nil
 
   # Title + optional public_description from a public submission (string- or atom-keyed).

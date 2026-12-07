@@ -12,6 +12,33 @@ defmodule Hamaca.CardsTest do
   end
 
   describe "create_card/3" do
+    test "a via actor attributes the card and stamps its :created entry via: :claude (RE520)", %{board: board} do
+      backlog = insert(:stage, board: board, name: "Backlog", type: :queue, position: 0)
+      user = insert(:user)
+      insert(:membership, board: board, user: user)
+
+      assert {:ok, %Card{} = card} =
+               Cards.create_card(backlog, %{"title" => "Offline inbox"}, {:user, user.id, via: :claude})
+
+      assert card.created_by_user_id == user.id
+
+      assert [%Schemas.Activity{user_id: user_id, via: :claude}] =
+               card |> Hamaca.Activity.list_activity() |> Enum.filter(&(&1.type == :created))
+
+      assert user_id == user.id
+    end
+
+    test "a direct user's :created entry has via: nil (RE520)", %{board: board} do
+      backlog = insert(:stage, board: board, name: "Backlog", type: :queue, position: 0)
+      user = insert(:user)
+      insert(:membership, board: board, user: user)
+
+      assert {:ok, card} = Cards.create_card(backlog, %{"title" => "Offline inbox"}, {:user, user.id})
+
+      assert [%Schemas.Activity{via: nil}] =
+               card |> Hamaca.Activity.list_activity() |> Enum.filter(&(&1.type == :created))
+    end
+
     test "creates a card in the stage with the given title", %{board: board, stage: stage} do
       assert {:ok, %Card{} = card} = Cards.create_card(stage, %{title: "Ship MMF 03"})
 

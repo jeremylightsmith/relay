@@ -1,10 +1,11 @@
 defmodule HamacaWeb.Mcp.Tool do
   @moduledoc """
   One MCP tool (RE519). `HamacaWeb.Mcp.Tools` lists the implementations; `HamacaWeb.Mcp.Server`
-  advertises them on `tools/list` and dispatches `tools/call` to `call/2`.
+  advertises them on `tools/list` and dispatches `tools/call` to `call/3`.
 
-  `call/2` acts as `user` (membership is the only access rule) and returns markdown for the model
-  to relay. `{:error, sentence}` is a reply the model should read back to the human — it becomes
+  `call/3` acts as `user` (membership is the only access rule) and returns markdown for the model
+  to relay. `actor` is who a write is recorded as — `/mcp`'s `{:user, id, via: :claude}` (RE520);
+  the read tools ignore it. `{:error, sentence}` is a reply the model should read back to the human — it becomes
   `isError: true` with the sentence as the text, not a protocol error.
   """
 
@@ -19,5 +20,6 @@ defmodule HamacaWeb.Mcp.Tool do
   @doc "The JSON Schema (`type: \"object\"`) of the tool's arguments."
   @callback input_schema() :: map()
 
-  @callback call(User.t(), map()) :: {:ok, String.t()} | {:error, String.t()}
+  @doc "Runs the tool as `user`, recording any write as `actor`."
+  @callback call(User.t(), Hamaca.Activity.actor(), map()) :: {:ok, String.t()} | {:error, String.t()}
 end

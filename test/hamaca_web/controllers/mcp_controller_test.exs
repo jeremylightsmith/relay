@@ -4,12 +4,16 @@ defmodule HamacaWeb.McpControllerTest do
   import Ecto.Query
 
   alias Hamaca.Accounts
+  alias Hamaca.Boards
   alias Hamaca.Cards
   alias Hamaca.Connections
   alias Hamaca.Repo
   alias HamacaWeb.Endpoint
+  alias HamacaWeb.Mcp.Format
   alias HamacaWeb.Mcp.Server
   alias HamacaWeb.Mcp.Tools.BoardStatus
+  alias Schemas.Card
+  alias Schemas.Comment
   alias Schemas.OAuthGrant
   alias Schemas.OAuthToken
 
@@ -177,19 +181,36 @@ defmodule HamacaWeb.McpControllerTest do
       assert conn.resp_body == ""
     end
 
-    # Scenario 13
-    test "tools/list lists exactly the four read tools", %{authed: authed} do
+    # Scenario 13 · RE520 scenario 1
+    test "tools/list lists the four read tools then the three write tools", %{authed: authed} do
       tools = authed |> rpc("tools/list") |> json_response(200) |> get_in(["result", "tools"])
 
-      assert Enum.map(tools, & &1["name"]) == ["list_boards", "board_status", "needs_me", "get_card"]
+      assert Enum.map(tools, & &1["name"]) ==
+               ["list_boards", "board_status", "needs_me", "get_card", "list_stages", "add_card", "add_comment"]
 
       for tool <- tools do
         assert is_binary(tool["description"]) and String.trim(tool["description"]) != ""
         assert tool["inputSchema"]["type"] == "object"
+        refute tool["name"] =~ ~r/approve|reject|answer|move/
       end
 
-      board_status = Enum.find(tools, &(&1["name"] == "board_status"))
-      assert board_status["inputSchema"]["required"] == ["board"]
+      required = Map.new(tools, &{&1["name"], &1["inputSchema"]["required"]})
+      assert required["board_status"] == ["board"]
+      assert required["list_stages"] == ["board"]
+      assert required["add_card"] == ["board", "stage", "title", "description"]
+      assert required["add_comment"] == ["ref", "body"]
+    end
+
+    # RE520 scenario 2
+    test "initialize returns instructions for the model", %{authed: authed} do
+      result = authed |> rpc("initialize", %{"protocolVersion" => "2025-06-18"}) |> json_response(200)
+      instructions = result["result"]["instructions"]
+
+      assert is_binary(instructions) and String.trim(instructions) != ""
+
+      for phrase <- ["list_stages", "which stage", "approve", "link"] do
+        assert instructions =~ phrase
+      end
     end
 
     # Scenario 14
@@ -434,6 +455,207 @@ defmodule HamacaWeb.McpControllerTest do
 
       {text, false} = call_tool(authed, "get_card", %{"ref" => "RLY1", "board" => two.slug})
       assert text =~ "**RLY1 · On two** — Relay Two (RLY)"
+    end
+  end
+
+  # RE520 — "that board": Relay (RE) with Backlog, Code (+ a review lane) and Done, like
+  # test/hamaca_web/api/all_create_card_test.exs's board_with_stages/3.
+  defp relay_board(user) do
+    board = member_board(user, name: "Relay", key: "RE")
+    backlog = insert(:stage, board: board, name: "Backlog", type: :queue, position: 0)
+    code = insert(:stage, board: board, name: "Code", type: :work, position: 1)
+    insert(:stage, board: board, name: "Done", category: :complete, type: :done, position: 2)
+    {:ok, review} = Boards.enable_lane(code, :review)
+    %{board: board, backlog: backlog, code: code, review: review}
+  end
+
+  defp card_count(board), do: Repo.aggregate(from(c in Card, where: c.board_id == ^board.id), :count)
+
+  defp comment_count(card), do: Repo.aggregate(from(c in Comment, where: c.card_id == ^card.id), :count)
+
+  defp activity_count(card), do: Repo.aggregate(from(a in Schemas.Activity, where: a.card_id == ^card.id), :count)
+
+  @add_card_args %{
+    "board" => "relay",
+    "stage" => "backlog",
+    "title" => "Mobile inbox works offline",
+    "description" => "Sync on reconnect."
+  }
+
+  describe "list_stages" do
+    # RE520 scenario 3
+    test "lists the top-level stages in board order with their card counts", %{authed: authed, user: user} do
+      %{board: board, backlog: backlog, review: review} = relay_board(user)
+      insert(:card, stage: backlog)
+      insert(:card, stage: backlog)
+      insert(:card, stage: review)
+
+      {text, false} = call_tool(authed, "list_stages", %{"board" => "relay"})
+
+      assert hd(String.split(text, "\n")) ==
+               "Stages on **Relay** (RE) you can add a card to — ask the user which one:"
+
+      stage_lines = text |> String.split("\n") |> Enum.filter(&String.starts_with?(&1, "- "))
+      assert stage_lines == ["- Backlog · 2 cards", "- Code · 1 card", "- Done · 0 cards"]
+      refute text =~ review.name
+      assert String.ends_with?(text, "\n\nBoard: #{board_url(board)}")
+    end
+
+    test "a missing board argument is an error", %{authed: authed} do
+      assert {"board is required: pass the board's name, key or slug.", true} = call_tool(authed, "list_stages", %{})
+    end
+  end
+
+  describe "add_card" do
+    # RE520 scenario 4
+    test "adds the card to the named stage as the user, via Claude", %{authed: authed, user: user} do
+      %{board: board, backlog: backlog} = relay_board(user)
+
+      {text, false} = call_tool(authed, "add_card", @add_card_args)
+
+      card = Repo.one!(from(c in Card, where: c.board_id == ^board.id))
+      ref = Cards.ref(board, card)
+
+      assert text ==
+               "Added **#{ref}** · Mobile inbox works offline to **Relay → Backlog**\nLink: #{board_url(board)}?card=#{ref}"
+
+      assert card.stage_id == backlog.id
+      assert card.title == "Mobile inbox works offline"
+      assert card.description == "Sync on reconnect."
+      assert card.created_by_user_id == user.id
+
+      assert [created] = Repo.all(from(a in Schemas.Activity, where: a.card_id == ^card.id and a.type == :created))
+      assert created.user_id == user.id
+      assert created.via == :claude
+    end
+
+    # RE520 scenario 5
+    test "an unknown stage lists the stages you can add to", %{authed: authed, user: user} do
+      %{board: board} = relay_board(user)
+
+      assert {"No stage 'Nowhere' on Relay (RE). Stages you can add to: Backlog, Code, Done.", true} ==
+               call_tool(authed, "add_card", Map.put(@add_card_args, "stage", "Nowhere"))
+
+      assert card_count(board) == 0
+    end
+
+    # RE520 scenario 6
+    test "a substage is not a stage you can add to", %{authed: authed, user: user} do
+      %{board: board, review: review} = relay_board(user)
+
+      assert {"No stage '#{review.name}' on Relay (RE). Stages you can add to: Backlog, Code, Done.", true} ==
+               call_tool(authed, "add_card", Map.put(@add_card_args, "stage", review.name))
+
+      assert card_count(board) == 0
+    end
+
+    # RE520 scenario 7
+    test "a missing stage is an error, never a default", %{authed: authed, user: user} do
+      %{board: board} = relay_board(user)
+
+      assert {"board, stage, title and description are all required. Call list_stages and ask the user which stage before adding a card.",
+              true} == call_tool(authed, "add_card", Map.delete(@add_card_args, "stage"))
+
+      assert card_count(board) == 0
+    end
+
+    # RE520 scenario 8
+    test "a blank title is an error", %{authed: authed, user: user} do
+      %{board: board} = relay_board(user)
+
+      assert {"title can't be blank.", true} == call_tool(authed, "add_card", Map.put(@add_card_args, "title", "   "))
+      assert card_count(board) == 0
+    end
+
+    # RE520 scenario 10
+    test "an ambiguous board asks which one, for add_card and list_stages", %{authed: authed, user: user} do
+      member_board(user, name: "Hamaca Mobile", key: "HM")
+      member_board(user, name: "Mobile Brief", key: "MB")
+      sentence = "Two boards match 'mobile': Hamaca Mobile (HM) and Mobile Brief (MB). Which one?"
+
+      assert {^sentence, true} = call_tool(authed, "add_card", Map.put(@add_card_args, "board", "mobile"))
+      assert {^sentence, true} = call_tool(authed, "list_stages", %{"board" => "mobile"})
+    end
+  end
+
+  describe "a paused board" do
+    # RE520 scenario 9
+    test "add_card and add_comment refuse and write nothing", %{authed: authed, user: user} do
+      %{board: board, backlog: backlog} = relay_board(user)
+      card = insert(:card, stage: backlog)
+      ref = Cards.ref(board, card)
+
+      Process.put(:billing_enabled, true)
+      insert(:billing_account, user: board.owner, held_on: Date.utc_today(), hold_reason: "test")
+
+      paused =
+        "Relay is read-only: its owner's plan is paused or on Free, so Claude can't add to it. " <>
+          "Open it in Hamaca: #{board_url(board)}"
+
+      assert Format.paused_error(board) == paused
+
+      # A bad stage too: paused is checked first, so the stage error never shows.
+      assert {^paused, true} = call_tool(authed, "add_card", Map.put(@add_card_args, "stage", "Nowhere"))
+      assert {^paused, true} = call_tool(authed, "add_card", @add_card_args)
+      assert {^paused, true} = call_tool(authed, "add_comment", %{"ref" => ref, "body" => "Mockups look good"})
+
+      assert card_count(board) == 1
+      assert comment_count(card) == 0
+      assert activity_count(card) == 0
+    end
+  end
+
+  describe "add_comment" do
+    # RE520 scenario 11
+    test "posts the comment as the user, via Claude, with a :commented entry", %{authed: authed, user: user} do
+      %{board: board, backlog: backlog} = relay_board(user)
+      card = insert(:card, stage: backlog)
+      ref = Cards.ref(board, card)
+
+      {text, false} = call_tool(authed, "add_comment", %{"ref" => ref, "body" => "  Mockups look good \n"})
+
+      assert text == "Commented on **#{ref}** as you: \"Mockups look good\"\nLink: #{board_url(board)}?card=#{ref}"
+
+      assert [comment] = Repo.all(from(c in Comment, where: c.card_id == ^card.id))
+      assert comment.actor_type == :user
+      assert comment.user_id == user.id
+      assert comment.kind == :comment
+      assert comment.via == :claude
+
+      assert [entry] = Repo.all(from(a in Schemas.Activity, where: a.card_id == ^card.id and a.type == :commented))
+      assert entry.via == :claude
+      assert entry.user_id == user.id
+    end
+
+    # RE520 scenario 12
+    test "a card on a board you aren't a member of is not found", %{authed: authed} do
+      foreign = insert(:board, name: "Foreign", key: "FAC", slug: unique_slug("foreign"))
+      card = insert(:card, stage: insert(:stage, board: foreign))
+      ref = Cards.ref(foreign, card)
+
+      assert {"No card #{ref} on your boards.", true} ==
+               call_tool(authed, "add_comment", %{"ref" => ref, "body" => "Mockups look good"})
+
+      assert comment_count(card) == 0
+    end
+
+    # RE520 scenario 13
+    test "a blank body is an error and writes nothing", %{authed: authed, user: user} do
+      %{board: board, backlog: backlog} = relay_board(user)
+      card = insert(:card, stage: backlog)
+
+      assert {"body can't be blank.", true} ==
+               call_tool(authed, "add_comment", %{"ref" => Cards.ref(board, card), "body" => "  "})
+
+      assert comment_count(card) == 0
+      assert activity_count(card) == 0
+    end
+
+    test "a missing ref or body is an error", %{authed: authed} do
+      sentence = "ref and body are required: pass the card's ref (e.g. RE512) and the comment text."
+
+      assert {^sentence, true} = call_tool(authed, "add_comment", %{"ref" => "RE1"})
+      assert {^sentence, true} = call_tool(authed, "add_comment", %{"body" => "hi"})
     end
   end
 end

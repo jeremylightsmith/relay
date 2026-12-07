@@ -6415,6 +6415,36 @@ defmodule HamacaWeb.CoreComponentsTest do
     end
   end
 
+  describe "note_via_tag/1 (RE520)" do
+    @via_tag_classes "rounded bg-base-200 px-1.5 py-px font-mono text-[9.5px] font-semibold tracking-[0.04em] text-base-content/60"
+
+    defp via_doc(attrs) do
+      (&CoreComponents.note_via_tag/1) |> render_component(Map.merge(%{id: "t"}, attrs)) |> LazyHTML.from_fragment()
+    end
+
+    test "a via-Claude entry's tag reads VIA CLAUDE in the origin tag's exact grey style" do
+      doc = via_doc(%{via: :claude})
+
+      assert count(doc, "span#t") == 1
+      assert doc |> LazyHTML.query("span#t") |> LazyHTML.text() |> String.trim() == "VIA CLAUDE"
+      assert doc |> LazyHTML.query("span#t") |> LazyHTML.attribute("title") == ["Posted by Claude on your behalf"]
+      assert classes(doc, "span#t") == @via_tag_classes
+      assert classes(doc, "span#t") == classes(origin_doc(%{origin: :rejection}), "span#t")
+    end
+
+    test "a direct entry (via nil) renders nothing" do
+      assert (&CoreComponents.note_via_tag/1) |> render_component(id: "t", via: nil) |> String.trim() == ""
+    end
+
+    test "the tag is never violet and carries no color literal" do
+      class = classes(via_doc(%{via: :claude}), "span#t")
+
+      for banned <- ["secondary", "violet", "oklch", "#", "text-white"] do
+        refute class =~ banned, "note_via_tag class #{inspect(class)} contains #{inspect(banned)}"
+      end
+    end
+  end
+
   describe "image_attach_box/1 link_target and image_attach_button/1 label (RE428)" do
     defp story_upload do
       %Phoenix.LiveView.UploadConfig{

@@ -1,8 +1,9 @@
 defmodule HamacaWeb.McpAuth do
   @moduledoc """
   Authenticates `/mcp` (RE519, ADR 0015) by `Authorization: Bearer relaym_…` — an OAuth access
-  token minted by `Hamaca.Connections`. On success assigns `:current_user`, the `{:user, id}`
-  actor and `:oauth_grant`: the MCP server acts as the signed-in human, never as the agent.
+  token minted by `Hamaca.Connections`. On success assigns `:current_user`, the
+  `{:user, id, via: :claude}` actor (RE520 — everything written through `/mcp` is the signed-in
+  human's, marked "via Claude") and `:oauth_grant`: the MCP server never acts as the agent.
 
   A request carrying an `Origin` other than the server's own is refused 403 before any token is
   looked at (the MCP transport's DNS-rebinding guard). Anything unauthenticated is 401 with the
@@ -35,7 +36,7 @@ defmodule HamacaWeb.McpAuth do
           {:ok, user, grant} ->
             conn
             |> assign(:current_user, user)
-            |> assign(:actor, {:user, user.id})
+            |> assign(:actor, {:user, user.id, via: :claude})
             |> assign(:oauth_grant, grant)
 
           :error ->

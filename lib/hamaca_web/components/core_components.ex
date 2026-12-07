@@ -2726,6 +2726,10 @@ defmodule HamacaWeb.CoreComponents do
   # `card_drawer/1`'s `image_href` default (RE427).
   def image_query(id), do: "?image=#{id}"
 
+  # The grey mono micro-tag a timeline entry wears after its `<time>` / phrase — shared by
+  # `note_origin_tag/1` (RE428) and `note_via_tag/1` (RE520) so the two can never drift apart.
+  @timeline_tag_class "rounded bg-base-200 px-1.5 py-px font-mono text-[9.5px] font-semibold tracking-[0.04em] text-base-content/60"
+
   @doc """
   An image note's origin tag (RE428), in the Notes row after the `<time>`: `FROM ANSWER · Q<n>` for
   the images attached while answering question n, `FROM REJECTION` for those attached to Request
@@ -2736,12 +2740,10 @@ defmodule HamacaWeb.CoreComponents do
   attr :question, :integer, default: nil, doc: "the 1-based question number of an `:answer` origin"
 
   def note_origin_tag(assigns) do
+    assigns = assign(assigns, :class, @timeline_tag_class)
+
     ~H"""
-    <span
-      :if={@origin}
-      id={@id}
-      class="rounded bg-base-200 px-1.5 py-px font-mono text-[9.5px] font-semibold tracking-[0.04em] text-base-content/60"
-    >
+    <span :if={@origin} id={@id} class={@class}>
       {note_origin_label(@origin, @question)}
     </span>
     """
@@ -2749,6 +2751,28 @@ defmodule HamacaWeb.CoreComponents do
 
   defp note_origin_label(:answer, question), do: "FROM ANSWER · Q#{question}"
   defp note_origin_label(:rejection, _question), do: "FROM REJECTION"
+
+  @doc """
+  The channel tag (RE520) on a note or activity entry a user made through a connected client:
+  `VIA CLAUDE` for `via: :claude`, in the same grey as `note_origin_tag/1` — never violet, because
+  the human still holds the baton (the avatar and author stay theirs). A direct action (`via` nil)
+  renders nothing. Notes put it after the `<time>`; Activity rows after the phrase.
+  """
+  attr :id, :string, required: true
+  # Fully qualified on purpose: `Activity` in this module is `Schemas.Activity`.
+  attr :via, :atom, values: [nil | Activity.vias()], default: nil
+
+  def note_via_tag(assigns) do
+    assigns = assign(assigns, :class, @timeline_tag_class)
+
+    ~H"""
+    <span :if={@via} id={@id} title="Posted by Claude on your behalf" class={@class}>
+      {note_via_label(@via)}
+    </span>
+    """
+  end
+
+  defp note_via_label(:claude), do: "VIA CLAUDE"
 
   # RE358 — the Notes composer's two modes. `:steer` is only offered while an agent node runs.
   @note_modes [:note, :steer]
@@ -6529,6 +6553,7 @@ defmodule HamacaWeb.CoreComponents do
                                   origin={comment.origin}
                                   question={comment.origin_question}
                                 />
+                                <.note_via_tag id={"#{dom_id}-via"} via={comment.via} />
                                 <span
                                   :if={comment.kind in [:question, :changes_requested]}
                                   class="font-mono"
@@ -6913,6 +6938,7 @@ defmodule HamacaWeb.CoreComponents do
                           <span class="timeline-activity-phrase min-w-0 text-[13px] leading-snug text-base-content/70">
                             {entry_text(entry)}
                           </span>
+                          <.note_via_tag id={"#{dom_id}-via"} via={entry.via} />
                           <time class="timeline-time ml-auto shrink-0 font-mono text-[11px] text-base-content/45">
                             {relative_time(entry.inserted_at)}
                           </time>

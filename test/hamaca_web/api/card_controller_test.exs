@@ -66,6 +66,26 @@ defmodule HamacaWeb.Api.CardControllerTest do
     assert comment["author"]["name"] == Hamaca.Brand.agent_name()
   end
 
+  test "GET /api/cards/:ref carries via on comment and activity entries (RE520)", %{
+    conn: conn,
+    board: board,
+    stage: stage
+  } do
+    card = insert(:card, stage: stage)
+    user = insert(:user)
+    insert(:comment, card: card, user: user, body: "via claude", via: :claude)
+    insert(:comment, card: card, user: user, body: "direct", via: nil)
+    insert(:activity, card: card, user: user, actor_type: :user, type: :moved, via: :claude)
+
+    body = conn |> get(~p"/api/cards/#{ref(board, card)}") |> json_response(200) |> Map.fetch!("data")
+    by_body = Map.new(Enum.filter(body["timeline"], &(&1["kind"] == "comment")), &{&1["body"], &1})
+
+    assert by_body["via claude"]["via"] == "claude"
+    assert Map.has_key?(by_body["direct"], "via")
+    assert by_body["direct"]["via"] == nil
+    assert [%{"via" => "claude"}] = Enum.filter(body["timeline"], &(&1["kind"] == "activity" and &1["type"] == "moved"))
+  end
+
   describe "note images on the timeline (RE427)" do
     test "GET /api/cards/:ref lists a note's images in order", %{conn: conn, board: board, stage: stage} do
       card = insert(:card, stage: stage)

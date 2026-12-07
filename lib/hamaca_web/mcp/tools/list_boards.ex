@@ -25,7 +25,7 @@ defmodule HamacaWeb.Mcp.Tools.ListBoards do
   def input_schema, do: %{type: "object", properties: %{}}
 
   @impl true
-  def call(user, _args) do
+  def call(user, _actor, _args) do
     case Boards.list_boards_for_display(user) do
       [] ->
         {:ok, "You aren't a member of any Hamaca boards yet."}

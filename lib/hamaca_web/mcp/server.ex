@@ -3,11 +3,14 @@ defmodule HamacaWeb.Mcp.Server do
   The MCP server's JSON-RPC 2.0 dispatch (RE519, ADR 0015), in streamable HTTP's **stateless
   JSON mode**: one request in, one JSON reply out — no SSE stream and no `Mcp-Session-Id`.
 
-  `handle/2` takes the decoded message and the authenticated user and returns `{:reply, map}`, or
-  `:accepted` for a notification (a message with no `"id"`). Methods: `initialize`, `ping`,
-  `tools/list` and `tools/call` (dispatched through `HamacaWeb.Mcp.Tools`).
+  `handle/3` takes the decoded message, the authenticated user and the actor writes are recorded
+  as (`/mcp`'s `{:user, id, via: :claude}`, RE520), and returns `{:reply, map}`, or `:accepted`
+  for a notification (a message with no `"id"`). Methods: `initialize` (which also hands the
+  model `instructions/0`), `ping`, `tools/list` and `tools/call` (dispatched through
+  `HamacaWeb.Mcp.Tools`).
   """
 
+  alias Hamaca.Activity
   alias HamacaWeb.Mcp.Tools
   alias Schemas.User
 
@@ -25,33 +28,56 @@ defmodule HamacaWeb.Mcp.Server do
   @spec invalid_request_code() :: integer()
   def invalid_request_code, do: @invalid_request
 
-  @spec handle(map(), User.t()) :: {:reply, map()} | :accepted
-  def handle(%{"jsonrpc" => "2.0", "method" => method} = message, %User{} = user) when is_binary(method) do
+  @doc """
+  How the model should behave on this server (RE520), returned by `initialize`: ask for the stage
+  before adding a card, ask which board when a name is ambiguous, send the human to Hamaca for
+  anything Claude can't do, and always name the board and link the cards.
+  """
+  @spec instructions() :: String.t()
+  def instructions do
+    """
+    You are connected to the user's Hamaca boards.
+
+    - Before calling `add_card`, call `list_stages` and ask the user which stage the card goes in — never guess it. Then show them the title and description you drafted and confirm before creating the card.
+    - If a board name matches more than one board, ask the user which board (by name and key) before asking for the stage.
+    - You can't approve, reject, answer or move cards: those actions are not available through this connection. When asked, say so, and give the card's link so the user can do it in Hamaca.
+    - Name the board you read from, and include card links in every reply.
+    """
+  end
+
+  @spec handle(map() | :batch, User.t(), Activity.actor()) :: {:reply, map()} | :accepted
+  def handle(%{"jsonrpc" => "2.0", "method" => method} = message, %User{} = user, actor) when is_binary(method) do
     case Map.fetch(message, "id") do
-      {:ok, id} -> {:reply, respond(id, dispatch(method, Map.get(message, "params"), user))}
+      {:ok, id} -> {:reply, respond(id, dispatch(method, Map.get(message, "params"), user, actor))}
       :error -> :accepted
     end
   end
 
-  def handle(_message, _user), do: {:reply, respond(nil, {:error, @invalid_request, "Invalid Request"})}
+  def handle(_message, _user, _actor), do: {:reply, respond(nil, {:error, @invalid_request, "Invalid Request"})}
 
-  defp dispatch("initialize", params, _user) do
+  defp dispatch("initialize", params, _user, _actor) do
     requested = params_map(params)["protocolVersion"]
     version = if requested in @protocol_versions, do: requested, else: hd(@protocol_versions)
 
-    {:ok, %{protocolVersion: version, capabilities: %{tools: %{}}, serverInfo: %{name: "Hamaca", version: app_version()}}}
+    {:ok,
+     %{
+       protocolVersion: version,
+       capabilities: %{tools: %{}},
+       serverInfo: %{name: "Hamaca", version: app_version()},
+       instructions: instructions()
+     }}
   end
 
-  defp dispatch("ping", _params, _user), do: {:ok, %{}}
+  defp dispatch("ping", _params, _user, _actor), do: {:ok, %{}}
 
-  defp dispatch("tools/list", _params, _user), do: {:ok, %{tools: Tools.list()}}
+  defp dispatch("tools/list", _params, _user, _actor), do: {:ok, %{tools: Tools.list()}}
 
-  defp dispatch("tools/call", params, user) do
+  defp dispatch("tools/call", params, user, actor) do
     params = params_map(params)
 
     with name when is_binary(name) <- params["name"],
          {:ok, tool} <- Tools.fetch(name) do
-      case tool.call(user, params_map(params["arguments"])) do
+      case tool.call(user, actor, params_map(params["arguments"])) do
         {:ok, text} -> {:ok, tool_result(text, false)}
         {:error, sentence} -> {:ok, tool_result(sentence, true)}
       end
@@ -60,7 +86,7 @@ defmodule HamacaWeb.Mcp.Server do
     end
   end
 
-  defp dispatch(method, _params, _user), do: {:error, @method_not_found, "Method not found: #{method}"}
+  defp dispatch(method, _params, _user, _actor), do: {:error, @method_not_found, "Method not found: #{method}"}
 
   defp tool_result(text, error?), do: %{content: [%{type: "text", text: text}], isError: error?}
 

@@ -346,22 +346,30 @@ defmodule Hamaca.Connections do
 
   @doc """
   What a connection can and can't do — the ONE definition of the consent bullets, rendered by
-  the consent screen and the Connections page. `board_count` phrases the read bullet.
+  the consent screen and the Connections page. `board_count` phrases the read bullet. `can` is
+  read, (RE520) add cards and comment, each tagged with a `key` (`:read | :add_cards | :comment`)
+  the web layer maps to its icon — an icon class is presentation, and Tailwind only generates
+  the classes it finds under `lib/hamaca_web`; `recorded` is the line saying every action is recorded as
+  the user, marked "via Claude".
   """
   @spec capabilities(non_neg_integer()) :: %{
-          can: [%{icon: String.t(), title: String.t(), detail: String.t()}],
-          cannot: String.t()
+          can: [%{key: :read | :add_cards | :comment, title: String.t(), detail: String.t()}],
+          cannot: String.t(),
+          recorded: String.t()
         }
   def capabilities(board_count) when is_integer(board_count) and board_count >= 0 do
     %{
       can: [
         %{
-          icon: "hero-eye",
+          key: :read,
           title: read_boards_title(board_count),
           detail: ": cards, comments and who has the baton. Boards you join later are included too."
-        }
+        },
+        %{key: :add_cards, title: "Add cards", detail: " after asking you which board and stage"},
+        %{key: :comment, title: "Comment on cards", detail: ""}
       ],
-      cannot: "Claude can't approve, reject, answer questions or move cards. Those stay with you in Hamaca."
+      cannot: "Claude can't approve, reject, answer questions or move cards. Those stay with you in Hamaca.",
+      recorded: ~s(Everything Claude does is recorded as you, marked "via Claude".)
     }
   end
 

@@ -41,6 +41,7 @@ defmodule Storybook.CoreComponents do
   def entry("modal_scrim"), do: [icon: {:fa, "layer-group", :thin}]
   def entry("note_image_row"), do: [icon: {:fa, "image", :thin}]
   def entry("note_origin_tag"), do: [icon: {:fa, "tag", :thin}]
+  def entry("note_via_tag"), do: [icon: {:fa, "tag", :thin}]
   def entry("notification_settings"), do: [icon: {:fa, "bell", :thin}]
   def entry("notification_toast"), do: [icon: {:fa, "message-exclamation", :thin}]
   def entry("overflow_menu"), do: [icon: {:fa, "ellipsis-vertical", :thin}]

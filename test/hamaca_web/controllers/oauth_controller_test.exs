@@ -157,15 +157,19 @@ defmodule HamacaWeb.OAuthControllerTest do
       assert html =~ "Connect Claude to Hamaca?"
       assert text(doc, "#consent-client-name") == "claude.ai"
 
-      items = LazyHTML.query(doc, "#consent-capabilities li")
-      assert Enum.count(items) == 1
-      assert items |> LazyHTML.text() |> squish() =~ "Read all 7 of your boards"
+      items = doc |> LazyHTML.query("#consent-capabilities li") |> Enum.map(&(&1 |> LazyHTML.text() |> squish()))
+
+      assert items == [
+               "Read all 7 of your boards: cards, comments and who has the baton. Boards you join later are included too.",
+               "Add cards after asking you which board and stage",
+               "Comment on cards"
+             ]
+
+      assert text(doc, "#consent-recorded") == ~s(Everything Claude does is recorded as you, marked "via Claude".)
 
       assert text(doc, "#consent-cannot") =~ "approve, reject, answer questions or move cards"
       assert doc |> LazyHTML.query("#consent-allow") |> Enum.count() == 1
       assert doc |> LazyHTML.query("#consent-cancel") |> Enum.count() == 1
-
-      refute html =~ "via Claude"
 
       assert text(doc, "#consent-revoke-note") == "You can revoke this anytime from your avatar menu → Connections."
       assert text(doc, ~s(#consent-revoke-note a[href="/account/connections"])) == "Connections"
@@ -275,6 +279,12 @@ defmodule HamacaWeb.OAuthControllerTest do
       assert ~w(btn btn-primary flex-1) -- classes.("#consent-allow") == []
       assert text(doc, "#oauth-consent") =~ "CLAUDE WILL BE ABLE TO"
       assert text(doc, "#consent-cannot .font-medium") == "can't"
+
+      # RE520 — the recorded-as-you line, and the two write bullets' icons.
+      assert ~w(mt-3 text-xs text-base-content/55) -- classes.("#consent-recorded") == []
+      items = doc |> LazyHTML.query("#consent-capabilities li") |> Enum.to_list()
+      assert items |> Enum.at(1) |> LazyHTML.query(".hero-plus-circle") |> Enum.count() == 1
+      assert items |> Enum.at(2) |> LazyHTML.query(".hero-chat-bubble-left") |> Enum.count() == 1
 
       avatar_style = doc |> LazyHTML.query("#consent-account [data-avatar]") |> LazyHTML.attribute("style")
       assert [style] = avatar_style

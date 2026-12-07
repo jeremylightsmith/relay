@@ -127,6 +127,12 @@ defmodule HamacaWeb.StorybookRenderTest do
     assert html =~ "FROM REJECTION"
   end
 
+  test "GET the RE520 note via tag story renders VIA CLAUDE", %{conn: conn} do
+    html = conn |> get("/storybook/core_components/note_via_tag") |> html_response(200)
+
+    assert html =~ "VIA CLAUDE"
+  end
+
   test "GET the review panel story renders the RE428 reject image box", %{conn: conn} do
     doc = conn |> get("/storybook/core_components/card_review_panel") |> html_response(200) |> LazyHTML.from_document()
 

@@ -678,6 +678,37 @@ defmodule Hamaca.Boards do
     |> broadcast_board_updated(board.id)
   end
 
+  @doc """
+  The stages a card may be **added** to: the board's top-level (`parent_id == nil`) stages, in
+  `list_stages/1` order (RE520). The one definition of "where a card may be added" — substages
+  (a stage's review / done lanes) are gates, not intake points (RLY-126 decision 2). Both
+  `/api/all`'s create and the MCP `add_card` tool read it, via `get_intake_stage/2`.
+
+  Not to be confused with `intake_stage/1` (singular): that is the *first* of these columns,
+  where a card created from outside any column lands.
+  """
+  @spec intake_stages(Board.t()) :: [Stage.t()]
+  def intake_stages(%Board{} = board) do
+    board |> list_stages() |> Enum.filter(&is_nil(&1.parent_id))
+  end
+
+  @doc """
+  The stage among `intake_stages/1` whose name equals `name` case-insensitively, ignoring
+  surrounding whitespace (RE520). `{:error, :invalid_stage}` for an unknown name, a substage's
+  name, or a non-binary.
+  """
+  @spec get_intake_stage(Board.t(), String.t() | term()) :: {:ok, Stage.t()} | {:error, :invalid_stage}
+  def get_intake_stage(%Board{} = board, name) when is_binary(name) do
+    wanted = name |> String.trim() |> String.downcase()
+
+    case Enum.find(intake_stages(board), &(String.downcase(&1.name) == wanted)) do
+      nil -> {:error, :invalid_stage}
+      stage -> {:ok, stage}
+    end
+  end
+
+  def get_intake_stage(%Board{}, _name), do: {:error, :invalid_stage}
+
   @doc "Returns the board's stages in hierarchical order (`order_stages/1`)."
   def list_stages(%Board{id: board_id}) do
     from(s in Stage, where: s.board_id == ^board_id, order_by: s.position)

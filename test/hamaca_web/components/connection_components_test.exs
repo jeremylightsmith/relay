@@ -6,7 +6,11 @@ defmodule HamacaWeb.ConnectionComponentsTest do
   alias Hamaca.Connections
   alias HamacaWeb.ConnectionComponents
 
-  @read_seven "Read all 7 of your boards: cards, comments and who has the baton. Boards you join later are included too."
+  @can_seven [
+    "Read all 7 of your boards: cards, comments and who has the baton. Boards you join later are included too.",
+    "Add cards after asking you which board and stage",
+    "Comment on cards"
+  ]
 
   defp capabilities(attrs) do
     (&ConnectionComponents.claude_capabilities/1)
@@ -28,13 +32,19 @@ defmodule HamacaWeb.ConnectionComponentsTest do
   defp count(doc, selector), do: doc |> LazyHTML.query(selector) |> Enum.count()
 
   describe "claude_capabilities/1 — :consent (default)" do
-    test "1. the consent list, its one can bullet, and the cannot box after the list" do
+    test "1. the consent list, its three can bullets, and the cannot box after the list" do
       doc = capabilities(id: "consent", capabilities: Connections.capabilities(7))
 
       assert classes(doc, "#consent-capabilities") == ~w(mt-2 space-y-2.5 text-sm)
-      assert count(doc, "#consent-capabilities li.claude-can") == 1
-      assert texts(doc, "#consent-capabilities li.claude-can") == [@read_seven]
-      assert count(doc, "#consent-capabilities li.claude-can .hero-eye") == 1
+      assert count(doc, "#consent-capabilities li.claude-can") == 3
+      assert texts(doc, "#consent-capabilities li.claude-can") == @can_seven
+      # RE520: each bullet's icon, chosen here in the web layer so Tailwind (which scans only
+      # lib/hamaca_web) generates the hero-* class — a domain-typed class renders blank.
+      assert doc
+             |> LazyHTML.query("#consent-capabilities li.claude-can > span[class*=hero-]")
+             |> LazyHTML.attribute("class")
+             |> Enum.map(&(&1 |> String.split() |> hd())) ==
+               ["hero-eye", "hero-plus-circle", "hero-chat-bubble-left"]
 
       assert count(doc, "div#consent-cannot") == 1
       assert count(doc, "#consent-capabilities #consent-cannot") == 0
@@ -51,9 +61,9 @@ defmodule HamacaWeb.ConnectionComponentsTest do
       doc = capabilities(id: "connections", capabilities: Connections.capabilities(7), variant: :list)
 
       assert classes(doc, "#connections-capabilities") == ~w(mt-3 space-y-2 text-sm)
-      assert count(doc, "#connections-capabilities li.claude-can") == 1
-      assert count(doc, "#connections-capabilities li.claude-can .hero-check-circle.text-success") == 1
-      assert texts(doc, "#connections-capabilities li.claude-can") == [@read_seven]
+      assert count(doc, "#connections-capabilities li.claude-can") == 3
+      assert count(doc, "#connections-capabilities li.claude-can .hero-check-circle.text-success") == 3
+      assert texts(doc, "#connections-capabilities li.claude-can") == @can_seven
 
       assert count(doc, "#connections-capabilities li#connections-cannot") == 1
       assert classes(doc, "#connections-cannot") == ~w(flex items-start gap-2 text-base-content/65)
@@ -73,7 +83,7 @@ defmodule HamacaWeb.ConnectionComponentsTest do
   describe "claude_capabilities/1 — every can item renders" do
     test "3. two hand-built bullets render in order in both variants" do
       caps = %{
-        can: [%{icon: "hero-eye", title: "A", detail: " one"}, %{icon: "hero-pencil", title: "B", detail: " two"}],
+        can: [%{key: :read, title: "A", detail: " one"}, %{key: :comment, title: "B", detail: " two"}],
         cannot: "Claude can't X."
       }
 

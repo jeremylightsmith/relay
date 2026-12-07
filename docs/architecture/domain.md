@@ -15,6 +15,14 @@ sharing behavior.
   AI-enabled is derived — `Hamaca.Flows.ai_stage_ids/1`: a stage some flow works in); renaming a main stage cascades to its sub-lane names (`"<name>:Review"` /
   `"<name>:Done"`, one transaction in `update_stage/2` — RE385), the sub-lane vocabulary and
   order being `Schemas.Stage.sublane_types/0`. Stage/config semantics: [ADR 0003](../adr/0003-card-state-stage-type-validity.md).
+  **Where a card may be added (RE520):** `Boards.intake_stages/1` — the board's top-level
+  (`parent_id == nil`) stages in `list_stages/1` order — is the one definition; substages are
+  review gates, not intake points (RLY-126 decision 2). `Boards.get_intake_stage/2` looks a name
+  up among them case-insensitively after trimming (`{:error, :invalid_stage}` for an unknown name,
+  a substage's name or a non-binary). `/api/all`'s card create (`AllController.create/2`) and the
+  MCP `add_card` tool both call it. Distinct from `Boards.intake_stage/1` (singular): the *first*
+  such column. `Cards.column_card_counts/1` gives the non-archived card count per top-level
+  column (substage cards rolled onto their parent, `0` for an empty column).
   **Board templates (RE442):** `create_board/2` takes an optional `template` slug from
   `Hamaca.Boards.Templates` (the ONE slug list, `slugs/0`), which loads
   `docs/designs/templates/*.json` at compile time via `@external_resource`; the web layer reads
@@ -822,8 +830,10 @@ sharing behavior.
   flashes "That connection is already gone." and reloads the list. It has no PubSub topic, so
   `last_used_at` (and a revoke in another tab) shows on reload. The consent screen's footer links
   to it.
-  `capabilities/1` is the **one** definition of the consent bullets (what a connection can and
-  can't do). Errors are the OAuth vocabulary: `:invalid_request`, `:invalid_client`,
+  `capabilities/1` is the **one** definition of the consent bullets: `%{can, cannot, recorded}` —
+  `can` is read, (RE520) add cards (after asking which board and stage) and comment; `recorded`
+  is the "recorded as you, marked \"via Claude\"" line the consent screen shows as
+  `#consent-recorded` under the can't box. Errors are the OAuth vocabulary: `:invalid_request`, `:invalid_client`,
   `:invalid_grant`, `:invalid_redirect_uri`, `:invalid_client_metadata`. Depends on Accounts,
   Repo and Schemas — never the reverse. The web side is the hand-rolled OAuth 2.1 authorization
   server ([ADR 0015](../adr/0015-mcp-server-for-claude-clients.md)): `GET
@@ -850,19 +860,33 @@ sharing behavior.
   `:mcp` pipeline — `HamacaWeb.McpAuth` only, no `:accepts`, no `ApiLogger` (tool arguments
   would be recorded), no CanonicalHost redirect. `McpAuth` refuses a foreign `Origin` 403
   `forbidden_origin`, then authenticates `Bearer relaym_…` through `authenticate_access_token/1`
-  and assigns `:current_user`, the `{:user, id}` actor and `:oauth_grant`; anything else is 401
+  and assigns `:current_user`, the `{:user, id, via: :claude}` actor (RE520) and `:oauth_grant`; anything else is 401
   with `www-authenticate: Bearer resource_metadata="<OAuthMetadata.resource_metadata_url/0>"`
   (plus `, error="invalid_token"` when a bearer was rejected) — the challenge that starts a
-  client's sign-in. `HamacaWeb.McpController` hands the body to `HamacaWeb.Mcp.Server.handle/2`
-  (`initialize` negotiates one of `protocol_versions/0`, `ping`, `tools/list`, `tools/call`; a
+  client's sign-in. `HamacaWeb.McpController` hands the body, user and actor to
+  `HamacaWeb.Mcp.Server.handle/3` (`initialize` negotiates one of `protocol_versions/0` and
+  returns `Server.instructions/0` — ask for the stage before `add_card`, ask which board when a
+  name is ambiguous, send approve/reject/answer/move to Hamaca with the card's link, link every
+  card — `ping`, `tools/list`, `tools/call`; a
   notification is 202 with an empty body; an unknown method is `-32601`, an unknown tool
   `-32602`, and a non-request body — a batch array included — is `-32600` with HTTP 400). The
-  tools are `HamacaWeb.Mcp.Tool` modules listed once in `HamacaWeb.Mcp.Tools.all/0`, and all four
-  are **read-only**: `list_boards` (`Boards.list_boards_for_display/1` + the needs-you feed's
+  tools are `HamacaWeb.Mcp.Tool` modules (`call(user, actor, args)`) listed once in
+  `HamacaWeb.Mcp.Tools.all/0` — five read (the four below plus `list_stages`), two write. The reads: `list_boards` (`Boards.list_boards_for_display/1` + the needs-you feed's
   per-board count), `board_status` (`Boards.resolve_board/2` → `Cards.board_digest/3`: waiting
   on you, agents working, shipped this week, at most `BoardStatus.section_limit/0` rows per
   section), `needs_me` (`Cards.needs_you_feed/1` grouped by board, oldest `waiting_since/1`
-  first) and `get_card` (`Cards.resolve_ref/3` + `Activity.list_timeline/1`). Each replies with
+  first) and `get_card` (`Format.resolve_card/3` — `Cards.resolve_ref/3`, narrowed by an optional
+  `board` — + `Activity.list_timeline/1`). `list_stages` (RE520) is a
+  read that feeds `add_card`: `Boards.intake_stages/1` with `Cards.column_card_counts/1`, so Claude
+  can ask which stage; it writes nothing and ignores the actor and the paused check. The two
+  writes (RE520), each recorded as the via-Claude actor and refused on a paused board
+  (`Format.writable/1` — `Billing.board_paused?/1` → `Format.paused_error/1`, checked before
+  anything else is validated; an Ecto error reads through `HamacaWeb.ChangesetErrors.messages/1`):
+  `add_card` (`board`, `stage`, `title`, `description` all required — never a default stage;
+  `Boards.get_intake_stage/2`, a blank-title check, then `Cards.create_card/3` with only `title`
+  and `description`, as `/api/all` does) and `add_comment` (`Format.resolve_card/3`, a blank-body
+  check, then `Activity.add_comment_with_entry/2`, so the Activity tab gets a `:commented` entry
+  too). Nothing reachable from `/mcp` approves, rejects, answers or moves. Each replies with
   markdown whose cards carry their ref and an absolute link (`HamacaWeb.Mcp.Format`); an
   ambiguous or unknown board is an `isError` sentence the model relays, and a foreign board reads
   exactly like a missing one.
@@ -1173,6 +1197,16 @@ sharing behavior.
   (`belongs_to :delivered_execution, Schemas.NodeExecution`, nilified if the execution goes;
   programmatic, never cast): the node execution whose agent job was claimed carrying the steer in
   its guidance. Only `:steer` comments ever have it set, and the first delivery wins.
+  **Via Claude (RE520):** an actor is `:agent`, `{:user, id}`, or `{:user, id, via: :claude}`
+  (`Hamaca.Activity.actor/0`; `Hamaca.Cards.actor/0` aliases it) — a user acting through the MCP
+  server. `add_comment/2`, `log/3` and so `Cards.create_card/3` (its `:created` entry; the card's
+  `created_by_user_id` is still the user) store it as `actor_type: :user` + `user_id` +
+  `via: :claude` on `comments.via` / `activities.via` — a nullable `Ecto.Enum` over
+  `Schemas.Activity.vias/0` (`[:claude]`, the one definition; `Schemas.Comment` reuses it), never
+  cast. Every other actor (the web composer, `/api/all`, the board-key API, the agent) stores
+  `nil`, as does every row written before RE520 and every `LogSink` `:action` row.
+  `add_comment_with_entry/2` posts a comment like `add_comment/2` and, once it commits, logs a
+  `:commented` entry (`meta: %{}`) with the same actor; an invalid comment writes neither.
 - **AgentLog** — stateless live relay of runner feed lines to the board's log sheet
   (subscribe-only; no server buffer, no backfill — RLY-55).
 - **Events** — the realtime seam: contexts broadcast semantic domain events after each
@@ -1227,7 +1261,10 @@ sharing behavior.
   `%{box, placeholder}` on a failed store or a cancelled upload, and `image_link_remove`
   `%{box, markdown}` on ✕; the hook edits the textarea and dispatches `input`, so the form's
   `phx-change` stores the text server-side. The Notes list tags an image note's origin with
-  `CoreComponents.note_origin_tag/1` (`FROM ANSWER · Q<n>` / `FROM REJECTION`).
+  `CoreComponents.note_origin_tag/1` (`FROM ANSWER · Q<n>` / `FROM REJECTION`). Its sibling
+  `CoreComponents.note_via_tag/1` (RE520, same grey class, never violet) marks a `via: :claude`
+  comment (after the `<time>`, `#timeline-comment-<id>-via`) and activity row (after the phrase,
+  `#timeline-activity-<id>-via`) with `VIA CLAUDE`; direct and agent entries carry no tag.
   The policy values live once: `Schemas.Comment.max_images/0` (6), `Schemas.Attachment.max_bytes/0`
   (the 5 MB cap) and `Schemas.Attachment.image_type_names/0` (display names of `image_types/0`,
   same order). On the card API every comment timeline entry carries
@@ -1235,7 +1272,10 @@ sharing behavior.
   `/api/attachments/<id>`; `[]` when none) and (RE428) `origin` — `null` |
   `{"kind": "answer", "question": n}` | `{"kind": "rejection"}`, always present — the key sets
   and the origin kinds (`origin_kinds`) are pinned under `runner_contract.json`'s `note_images`;
-  `./hamaca card` prints the origin after the author (`· from answer Q2` / `· from rejection`). Images are served under the app-wide CSP. **HTML** gets its own
+  `./hamaca card` prints the origin after the author (`· from answer Q2` / `· from rejection`).
+  (RE520) Every timeline entry — comment and activity, on the board-key API and `/api/all` alike
+  (one serializer, `HamacaWeb.Api.CardJSON`) — carries `via`: `"claude"` or `null`, always
+  present; `./hamaca` ignores it. Images are served under the app-wide CSP. **HTML** gets its own
   branch: the response's CSP is *replaced* with `AttachmentController.html_csp/0` —
   `sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src
   'unsafe-inline' https://fonts.googleapis.com; img-src data:; font-src data:

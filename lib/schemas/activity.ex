@@ -39,6 +39,11 @@ defmodule Schemas.Activity do
   the node-job (not the run) that emitted the line, keyed off by W6's run panel.
   There is deliberately no `:heartbeat` type: liveness is `cards.agent_heartbeat_at`
   (Q3→B).
+
+  RE520 — `via` (one of `vias/0`, or nil) is the channel a user's action came through:
+  `:claude` when written through the MCP server, nil for a direct action. It rides on the
+  actor (`{:user, user_id, via: :claude}`) and is set programmatically by `Hamaca.Activity`,
+  never cast. `vias/0` is the one definition of the closed set — `Schemas.Comment` reuses it.
   """
 
   use Ecto.Schema
@@ -46,6 +51,11 @@ defmodule Schemas.Activity do
   import Ecto.Changeset
 
   @type t :: %__MODULE__{}
+
+  @typedoc "The channel a user's action came through (RE520)."
+  @type via :: :claude
+
+  @vias [:claude]
 
   @types [
     :created,
@@ -76,12 +86,21 @@ defmodule Schemas.Activity do
     field :text, :string
     field :run_id, :string
     field :node_job_id, :string
+    # RE520 — nil for a direct action. Never cast — set from the actor by Hamaca.Activity.
+    field :via, Ecto.Enum, values: @vias
 
     belongs_to :card, Schemas.Card
     belongs_to :user, Schemas.User
 
     timestamps(type: :utc_datetime)
   end
+
+  @doc """
+  The channels a user's action may come through (RE520): `:claude`, the MCP server. The one
+  definition of the closed set — the `values:` of `via` on both `activities` and `comments`.
+  """
+  @spec vias() :: [via()]
+  def vias, do: @vias
 
   @doc "Validates a programmatically-built activity entry."
   def changeset(activity) do
