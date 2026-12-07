@@ -798,6 +798,135 @@ class RetryTest(unittest.TestCase):
         os.environ.setdefault("HAMACA_API_KEY", "k")
 
 
+class CardPlacementTest(unittest.TestCase):
+    """RE530 — `hamaca move REF STAGE [placement]` and `hamaca reorder REF placement`: the five
+    mutually exclusive placement flags map onto the move body through ONE helper, and reorder
+    never sends a stage (the server keeps the card's current one)."""
+
+    CARD = {"ref": "RE1", "title": "Do it", "status": "ready", "active_owner": None}
+
+    def setUp(self):
+        self._api = relay.api
+        self.addCleanup(setattr, relay, "api", self._api)
+        self.sent = []
+        self.raises = None
+
+        def fake(method, path, body=None, **k):
+            self.sent.append((method, path, body))
+            if method == "GET" and path == "/api/board":
+                return {"stages": [{"id": 5, "name": "Backlog"}]}
+            if self.raises:
+                raise self.raises
+            return {"data": dict(self.CARD)}
+
+        relay.api = fake
+
+    def _run(self, argv):
+        args = relay.build_parser().parse_args(argv)
+        return capture(args.func, args)
+
+    def _refused(self, argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            self._run(argv)
+        self.assertNotEqual(cm.exception.code, 0)
+        self.assertEqual(self.sent, [])
+        return err.getvalue()
+
+    def _writes(self):
+        return [s for s in self.sent if s[0] != "GET"]
+
+    def _move_body(self, *flags):
+        self.sent = []
+        self._run(["move", "RE1", "Backlog", *flags])
+        return self._writes()
+
+    def _reorder_sent(self, *flags):
+        self.sent = []
+        self._run(["reorder", "RE1", *flags])
+        return self.sent
+
+    def test_move_with_a_position_sends_the_stage_and_the_position(self):
+        self.assertEqual(self._move_body("--position", "1"),
+                         [("POST", "/api/cards/RE1/move", {"stage": 5, "position": 1})])
+
+    def test_move_without_a_placement_sends_only_the_stage(self):
+        self.assertEqual(self._move_body(), [("POST", "/api/cards/RE1/move", {"stage": 5})])
+
+    def test_move_before_or_after_a_card_sends_that_ref(self):
+        self.assertEqual(self._move_body("--before", "RE2"),
+                         [("POST", "/api/cards/RE1/move", {"stage": 5, "before": "RE2"})])
+        self.assertEqual(self._move_body("--after", "RE3"),
+                         [("POST", "/api/cards/RE1/move", {"stage": 5, "after": "RE3"})])
+
+    def test_move_top_is_position_one_and_bottom_sends_no_position(self):
+        self.assertEqual(self._move_body("--top"),
+                         [("POST", "/api/cards/RE1/move", {"stage": 5, "position": 1})])
+        self.assertEqual(self._move_body("--bottom"),
+                         [("POST", "/api/cards/RE1/move", {"stage": 5})])
+
+    def test_the_two_argument_move_still_works(self):
+        relay.move("RE1", "Backlog")
+        self.assertEqual(self._writes(), [("POST", "/api/cards/RE1/move", {"stage": 5})])
+
+    def test_reorder_before_sends_only_the_anchor_and_never_reads_the_board(self):
+        self.assertEqual(self._reorder_sent("--before", "RE2"),
+                         [("POST", "/api/cards/RE1/move", {"before": "RE2"})])
+
+    def test_reorder_maps_each_other_flag_without_a_stage(self):
+        for flags, body in ((("--after", "RE2"), {"after": "RE2"}),
+                            (("--top",), {"position": 1}),
+                            (("--bottom",), {}),
+                            (("--position", "3"), {"position": 3})):
+            with self.subTest(flags=flags):
+                self.assertEqual(self._reorder_sent(*flags),
+                                 [("POST", "/api/cards/RE1/move", body)])
+
+    def test_reorder_needs_a_placement_flag(self):
+        self.assertIn("is required", self._refused(["reorder", "RE1"]))
+
+    def test_two_placement_flags_are_refused(self):
+        for argv in (["move", "RE1", "Backlog", "--position", "1", "--after", "RE2"],
+                     ["reorder", "RE1", "--top", "--bottom"]):
+            with self.subTest(argv=argv):
+                self.assertIn("not allowed with", self._refused(argv))
+
+    def test_a_position_below_one_or_not_a_number_is_refused(self):
+        for value in ("0", "-1", "x"):
+            with self.subTest(value=value):
+                self.assertIn("argument --position",
+                              self._refused(["reorder", "RE1", f"--position={value}"]))
+
+    def test_positive_int_accepts_one_and_up_only(self):
+        self.assertEqual(relay._positive_int("3"), 3)
+        for value in ("0", "-2", "x"):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                relay._positive_int(value)
+
+    def test_reorder_prints_the_card_as_json_or_as_a_card_line(self):
+        out = self._run(["reorder", "RE1", "--top", "--json"])
+        self.assertEqual(json.loads(out), self.CARD)
+        out = self._run(["reorder", "RE1", "--top"])
+        self.assertEqual(out.strip(), "RE1 [ready/-] Do it")
+
+    def test_a_server_refusal_propagates(self):
+        msg = "API 422: RE2 is in Spec, not Backlog (anchor_not_in_stage)"
+        self.raises = relay.Died(msg)
+        with self.assertRaises(relay.Died) as cm:
+            relay.reorder("RE1", {"before": "RE2"})
+        self.assertEqual(cm.exception.msg, msg)
+
+    def test_reorder_is_listed_in_the_cards_group_right_after_move(self):
+        self.addCleanup(setattr, relay, "RichHelpFormatter", relay.RichHelpFormatter)
+        relay.RichHelpFormatter = None
+        with unittest.mock.patch.dict(os.environ, {"COLUMNS": "200"}):
+            out = relay.build_parser().format_help()
+        cards = out[out.index("\nCards:\n"):out.index("\nRuns & flows:\n")]
+        lines = [line.split()[0] for line in cards.splitlines() if line.startswith("  ")]
+        self.assertEqual(lines[lines.index("move") + 1], "reorder")
+        self.assertRegex(cards, r"(?m)^  reorder\s+reorder a card within its stage$")
+
+
 class CancelTest(unittest.TestCase):
     """relay cancel REF [--reason TEXT] — POSTs the ref-addressed cancel route (RE309)."""
 

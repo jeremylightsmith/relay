@@ -33,6 +33,8 @@ Hamaca AI. Every command takes `--json`, and `./hamaca <command> -h` lists its o
 | --- | --- |
 | `./hamaca create "Fix login"` | Create a card. `--stage Backlog` puts it in a stage; also takes `--description`, `--tag` and `--depends-on RLY-3,RLY-4`. Run inside a flow step, the new card records the card being worked as the one it was spawned from, and works against the same target branch. `--spawned-from RLY-9` names a different card; `--no-spawned-from` records none |
 | `./hamaca move RLY-12 Code` | Move a card to a stage |
+| `./hamaca move RLY-12 Code --position 1` | Move a card to a stage at a 1-based position. Also `--top`, `--bottom`, `--before RLY-9` or `--after RLY-9`, one at a time. Without one, the card goes to the bottom |
+| `./hamaca reorder RLY-12 --before RLY-9` | Move a card within its own stage. Takes the same placement flags as `move`, and needs exactly one |
 | `./hamaca title RLY-12 "…"` | Rename a card |
 | `./hamaca tag RLY-12 bug` | Set a card's tag. Leave the tag off to clear it |
 | `./hamaca status RLY-12 working` | Set a card's [status](/docs/statuses-and-outcomes) |

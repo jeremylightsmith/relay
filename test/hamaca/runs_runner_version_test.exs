@@ -27,11 +27,11 @@ defmodule Hamaca.RunsRunnerVersionTest do
     end
 
     # RE458: an older runner leaves the flows' `{target}` unexpanded, so the floor rose to the
-    # RUNNER_VERSION that first expands it.
-    test "the floor equals the RUNNER_VERSION ./hamaca declares" do
-      [_, declared] = Regex.run(~r/^RUNNER_VERSION\s*=\s*(\d+)/m, File.read!("hamaca"))
-
-      assert Runs.min_runner_version() == String.to_integer(declared)
+    # RUNNER_VERSION that first expands it (103). Pinned to >= 103, not to the declared
+    # RUNNER_VERSION: a later bump that leaves the floor alone (RE530) must not break this — the
+    # floor rises only when the old runner is genuinely worse than a stopped one (AGENTS.md).
+    test "the floor is at least the RUNNER_VERSION that first expands {target}" do
+      assert Runs.min_runner_version() >= 103
     end
 
     test "a pre-RE458 runner is outdated" do

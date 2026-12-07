@@ -2756,6 +2756,44 @@ defmodule Hamaca.Cards do
     end
   end
 
+  @doc """
+  The index `move_card/4` reads as "the bottom of the stage" (it clamps it into range) — what
+  approve/reject append with, and what `POST /api/cards/:ref/move` sends with no placement.
+  """
+  def append_index, do: @append_index
+
+  @doc """
+  Resolves "directly above/below `anchor`" in `target_stage` into the 0-based index
+  `move_card/4` takes for moving `card` there, returning `{:ok, index}`.
+
+  The index is the anchor's position in the stage's cards **excluding `card`** — the same
+  ordered list `move_card/4` inserts into, archived cards included — so `:before` is the
+  anchor's index and `:after` is one past it. Returns `{:error, :anchor_not_in_stage}` when the
+  anchor is not in that list: it sits in another stage, or it IS `card`. Membership is read from
+  the database, never from the anchor's possibly-stale in-memory `stage_id`.
+
+  All three must belong to the same board; a cross-board call raises `FunctionClauseError`.
+  A pure read: no writes, broadcasts or activity.
+  """
+  @spec anchor_index(Card.t(), Stage.t(), Card.t(), :before | :after) ::
+          {:ok, non_neg_integer()} | {:error, :anchor_not_in_stage}
+  def anchor_index(
+        %Card{board_id: board_id} = card,
+        %Stage{board_id: board_id} = target_stage,
+        %Card{board_id: board_id, id: anchor_id},
+        side
+      )
+      when side in [:before, :after] do
+    target_stage.id
+    |> stage_others(card.id)
+    |> Enum.find_index(&(&1.id == anchor_id))
+    |> case do
+      nil -> {:error, :anchor_not_in_stage}
+      index when side == :before -> {:ok, index}
+      index -> {:ok, index + 1}
+    end
+  end
+
   defp do_move_card(%Card{} = card, %Stage{} = target_stage, index, actor) do
     previous_stage_id = card.stage_id
     from_status = card.status
@@ -3438,12 +3476,7 @@ defmodule Hamaca.Cards do
   # order, `card` is inserted at the clamped index, and positions are
   # rewritten 1..n.
   defp place_at(%Card{} = card, %Stage{} = target_stage, index) do
-    others =
-      Repo.all(
-        from c in Card,
-          where: c.stage_id == ^target_stage.id and c.id != ^card.id,
-          order_by: [asc: c.position, asc: c.id]
-      )
+    others = stage_others(target_stage.id, card.id)
 
     index = index |> max(0) |> min(length(others))
 
@@ -3452,6 +3485,17 @@ defmodule Hamaca.Cards do
     |> Enum.with_index(1)
     |> Enum.map(&reposition(&1, target_stage.id))
     |> Enum.find(&(&1.id == card.id))
+  end
+
+  # The single source of a stage's ordering in move_card/4's index space: every card in the
+  # stage except `card_id`, archived ones INCLUDED (they still hold a position slot), ordered
+  # `position asc, id asc`. place_at/3 and anchor_index/4 both read it so their indices agree.
+  defp stage_others(stage_id, card_id) do
+    Repo.all(
+      from c in Card,
+        where: c.stage_id == ^stage_id and c.id != ^card_id,
+        order_by: [asc: c.position, asc: c.id]
+    )
   end
 
   # `card` may be a caller-held reference that's gone stale relative to the

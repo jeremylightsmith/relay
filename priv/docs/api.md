@@ -280,15 +280,39 @@ An id that isn't in the list is `404 not_found`.
 
 ### POST /api/cards/:ref/move
 
-Move a card. `stage` is a stage id or name. `position` starts at 1; leave it out to put the card
-at the bottom. Returns the card.
+Move a card to another stage, or reorder it within the stage it's in. Returns the card.
+
+- `stage` is a stage id (a number). Leave it out to keep the card in its current stage. The
+  `./hamaca` CLI takes a stage name and looks the id up for you.
+- Say where the card goes with **one** of these. Leave all three out to put it at the bottom.
+  - `position`: a slot, starting at 1.
+  - `before`: a card ref. The card goes directly above that card.
+  - `after`: a card ref. The card goes directly below that card.
+
+Move a card to the top of stage 7:
 
 ```
 curl -X POST -H "Authorization: Bearer $HAMACA_API_KEY" -H "Content-Type: application/json" \
-  -d '{"stage":"Plan","position":1}' https://hamaca.app/api/cards/RLY-12/move
+  -d '{"stage":7,"position":1}' https://hamaca.app/api/cards/RLY-12/move
 ```
 
-A card with a run going can't leave the stage it's being worked in: `409 would_strand_run`. Cancel the run first.
+Move it below RLY-9 without changing its stage:
+
+```
+curl -X POST -H "Authorization: Bearer $HAMACA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"after":"RLY-9"}' https://hamaca.app/api/cards/RLY-12/move
+```
+
+When the move is refused:
+
+- `422 invalid_request`: you sent more than one of `position`, `before` and `after`, or the
+  `before`/`after` card is the card you're moving.
+- `404 not_found`: the `before`/`after` card isn't on this board, or `stage` isn't one of its
+  stages.
+- `422 anchor_not_in_stage`: the `before`/`after` card is in another stage. The message says
+  which, for example `RLY-9 is in Spec, not Backlog (anchor_not_in_stage)`.
+- `409 would_strand_run`: the card has a run going and can't leave the stage it's being worked
+  in. Cancel the run first. Reordering within that stage is fine.
 
 ### POST /api/cards/:ref/comments
 

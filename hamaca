@@ -61,8 +61,8 @@ USAGE = None   # the running `hamaca start`'s HarnessUsageBook (RE436); None out
 # not merely past the merge-base's — and paste the new fingerprint below. bin/test_hamaca.py's
 # RunnerVersionBumpGuardTest (RE425) enforces the bump and RunnerFingerprintGuardTest prints
 # the value to paste.
-RUNNER_VERSION = 103
-RUNNER_FINGERPRINT = "2877aac97cd7a3ff4820d32bd813bbee948cd3995b159efadfdcb3310f296de8"
+RUNNER_VERSION = 104
+RUNNER_FINGERPRINT = "42fc4b55bc53ff42d72b4b68f27e3c24677cffec056c8d9968633bd95af90fb5"
 BOARD_URL = ""
 
 # The three constant lines above are masked out of the hash: satisfying the guard (bump the
@@ -1069,8 +1069,17 @@ def set_result(ref, text):
     return api("PATCH", f"/api/cards/{ref}", {"ai_result": json.loads(text)})["data"]
 
 
-def move(ref, stage_name):
-    return api("POST", f"/api/cards/{ref}/move", {"stage": resolve_stage_id(stage_name)})["data"]
+def move(ref, stage_name, placement=None):
+    """Move a card to a stage; `placement` (from `_placement_body`) says where in it — none means
+    the bottom."""
+    body = {"stage": resolve_stage_id(stage_name), **(placement or {})}
+    return api("POST", f"/api/cards/{ref}/move", body)["data"]
+
+
+def reorder(ref, placement):
+    """RE530 — move a card within its own stage. No `stage` key: the server keeps the card's
+    current stage, so the CLI never has to look the card up first."""
+    return api("POST", f"/api/cards/{ref}/move", placement)["data"]
 
 
 def archive_card(ref):
@@ -2059,6 +2068,30 @@ def _wip(value):
     if not value.isdigit() or int(value) < 1:
         die("--wip takes a positive integer or none")
     return int(value)
+
+
+def _positive_int(value):
+    """argparse `type=` for a 1-based position: an integer of at least 1."""
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer (1 is the top), got {value!r}")
+    return number
+
+
+def _placement_body(args):
+    """RE530 — the ONE mapping from a card's placement flags (`move` and `reorder`) to the move
+    API body fragment. `--top` is position 1; `--bottom` and no flag both mean the bottom, which
+    is what the API does when no placement is sent."""
+    if getattr(args, "top", False):
+        return {"position": 1}
+    for key in ("position", "before", "after"):
+        value = getattr(args, key, None)
+        if value is not None:
+            return {key: value}
+    return {}
 
 
 def _anchor(args, stages):
@@ -8198,7 +8231,8 @@ COMMANDS = (
     ("Cards", "card", "show one card"),
     ("Cards", "search", "find a card by ref or title"),
     ("Cards", "create", "create a card"),
-    ("Cards", "move", "move a card to a stage"),
+    ("Cards", "move", "move a card to a stage (optionally at a position or beside a card)"),
+    ("Cards", "reorder", "reorder a card within its stage"),
     ("Cards", "title", "retitle a card"),
     ("Cards", "archive", "take a card off the board (a live run refuses — cancel it first)"),
     ("Cards", "unarchive", "put an archived card back on the board"),
@@ -8403,7 +8437,23 @@ def build_parser():
                               "branch (default: $HAMACA_REF, set inside a node)")
     spawner.add_argument("--no-spawned-from", action="store_true",
                          help="do not record a spawner, even inside a node")
-    add("move", _simple(lambda a: move(a.ref, a.stage)), "ref", "stage", json_flag=True)
+
+    # RE530 — where a card lands in its stage. A sibling of the stage `placement` above, not a
+    # reuse: these --before/--after name a card REF, not a STAGE.
+    def card_placement(sp, required):
+        where = sp.add_mutually_exclusive_group(required=required)
+        where.add_argument("--position", type=_positive_int, metavar="N",
+                           help="put it at this 1-based position (1 is the top)")
+        where.add_argument("--top", action="store_true", help="put it at the top")
+        where.add_argument("--bottom", action="store_true", help="put it at the bottom (default)")
+        where.add_argument("--before", metavar="REF", help="put it directly above this card")
+        where.add_argument("--after", metavar="REF", help="put it directly below this card")
+        return where
+
+    card_placement(add("move", _simple(lambda a: move(a.ref, a.stage, _placement_body(a))),
+                       "ref", "stage", json_flag=True), False)
+    card_placement(add("reorder", _simple(lambda a: reorder(a.ref, _placement_body(a))),
+                       "ref", json_flag=True), True)
     add("title", _simple(lambda a: set_title(a.ref, read_arg(a.text))), "ref", "text", json_flag=True)
     add("archive", _simple(lambda a: archive_card(a.ref), line=archived_line), "ref", json_flag=True)
     add("unarchive", _simple(lambda a: unarchive_card(a.ref), line=archived_line), "ref", json_flag=True)

@@ -707,6 +707,92 @@ defmodule Hamaca.CardsTest do
     end
   end
 
+  describe "anchor_index/4" do
+    # `stage` (position 1) is "elsewhere"; S is the target stage holding X, Y, Z.
+    setup %{stage: stage} = ctx do
+      s = insert(:stage, board: ctx.board, position: 2)
+      x = insert(:card, stage: s, title: "X", position: 1, ref_number: 10)
+      y = insert(:card, stage: s, title: "Y", position: 2, ref_number: 11)
+      mover = insert(:card, stage: stage, title: "M", position: 1, ref_number: 20)
+      %{s: s, x: x, y: y, mover: mover}
+    end
+
+    test "before an anchor is the anchor's index among the stage's other cards",
+         %{s: s, y: y, mover: mover} do
+      insert(:card, stage: s, title: "Z", position: 3, ref_number: 12)
+
+      assert Cards.anchor_index(mover, s, y, :before) == {:ok, 1}
+    end
+
+    test "after an anchor is one past the anchor's index", %{s: s, x: x, y: y, mover: mover} do
+      z = insert(:card, stage: s, title: "Z", position: 3, ref_number: 12)
+
+      assert Cards.anchor_index(mover, s, y, :after) == {:ok, 2}
+      assert Cards.anchor_index(mover, s, z, :after) == {:ok, 3}
+      assert Cards.anchor_index(mover, s, x, :before) == {:ok, 0}
+    end
+
+    test "a same-stage mover is excluded: before the top card is index 0",
+         %{board: board, s: s, x: x, y: y} do
+      z = insert(:card, stage: s, title: "Z", position: 3, ref_number: 12)
+
+      assert {:ok, 0} = Cards.anchor_index(z, s, x, :before)
+      assert {:ok, _} = Cards.move_card(z, s, 0)
+      assert stage_card_ids(board, s) == [z.id, x.id, y.id]
+    end
+
+    test "a same-stage mover is excluded: after the next card lands just below it",
+         %{board: board, s: s, x: x, y: y} do
+      z = insert(:card, stage: s, title: "Z", position: 3, ref_number: 12)
+
+      assert {:ok, 1} = Cards.anchor_index(x, s, y, :after)
+      assert {:ok, _} = Cards.move_card(x, s, 1)
+      assert stage_card_ids(board, s) == [y.id, x.id, z.id]
+    end
+
+    test "archived cards still hold a slot in the index space",
+         %{board: board, stage: stage} do
+      s = insert(:stage, board: board, position: 3)
+      x = insert(:card, stage: s, title: "X", position: 1, ref_number: 30)
+      now = DateTime.truncate(DateTime.utc_now(), :second)
+      insert(:card, stage: s, title: "A", position: 2, ref_number: 31, archived_at: now)
+      y = insert(:card, stage: s, title: "Y", position: 3, ref_number: 32)
+      mover = insert(:card, stage: stage, title: "M2", position: 2, ref_number: 33)
+
+      assert Cards.anchor_index(mover, s, y, :before) == {:ok, 2}
+      assert {:ok, _} = Cards.move_card(mover, s, 2)
+      assert stage_card_ids(board, s) == [x.id, mover.id, y.id]
+    end
+
+    test "an anchor in another stage is not in the stage",
+         %{board: board, s: s, mover: mover} do
+      t = insert(:stage, board: board, position: 3)
+      q = insert(:card, stage: t, title: "Q", position: 1, ref_number: 40)
+
+      assert Cards.anchor_index(mover, s, q, :before) == {:error, :anchor_not_in_stage}
+    end
+
+    test "the mover as its own anchor is not in the stage", %{s: s, x: x} do
+      assert Cards.anchor_index(x, s, x, :after) == {:error, :anchor_not_in_stage}
+    end
+
+    test "membership comes from the database, not the anchor's stale stage_id",
+         %{board: board, s: s, y: stale_y, mover: mover} do
+      t = insert(:stage, board: board, position: 3)
+      assert {:ok, _} = Cards.move_card(stale_y, t, 0)
+      assert stale_y.stage_id == s.id
+
+      assert Cards.anchor_index(mover, s, stale_y, :before) == {:error, :anchor_not_in_stage}
+    end
+
+    test "refuses an anchor or target stage on another board", %{s: s, x: x, mover: mover} do
+      foreign = insert(:card)
+
+      assert_raise FunctionClauseError, fn -> Cards.anchor_index(mover, s, foreign, :before) end
+      assert_raise FunctionClauseError, fn -> Cards.anchor_index(mover, insert(:stage), x, :before) end
+    end
+  end
+
   describe "cross-stage move snaps status to the destination type's default (ADR 0003)" do
     setup %{board: board} do
       %{

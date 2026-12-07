@@ -438,7 +438,11 @@ sharing behavior.
   (`Cards.stranded_run/2`: an active run whose flow's `stage` is not the destination) is
   refused up front with `{:error, :would_strand_run}` — `POST /api/cards/:ref/move` maps it to
   **409 `would_strand_run`** (RLY-217); the board pre-checks and confirms instead of surfacing
-  the raw error. **Done week paging** (RE504): the terminal Done column orders, filters and
+  the raw error. `POST /api/cards/:ref/move` takes an optional `stage` (absent ⇒ the card's
+  current stage, i.e. a reorder) and at most one of `position` / `before` / `after` (none ⇒
+  bottom, `Cards.append_index/0`); `before`/`after` resolve through `Cards.anchor_index/4`, whose
+  stage ordering is shared with `place_at/3` and includes archived cards, and an anchor outside
+  the target stage is **422 `anchor_not_in_stage`** (RE530). **Done week paging** (RE504): the terminal Done column orders, filters and
   buckets on a card's **effective done time** (`coalesce(done_at, updated_at)`, one private
   query macro in `Cards`; `Schemas.Card.done_time/1` in memory), newest first then `id` desc —
   `list_stage_cards/2` included. The pure `Hamaca.Cards.DoneWeeks` (exported) holds the ISO-week

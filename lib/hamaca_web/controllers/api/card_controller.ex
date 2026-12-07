@@ -262,8 +262,8 @@ defmodule HamacaWeb.Api.CardController do
     board = conn.assigns.current_board
 
     with %Schemas.Card{} = card <- Cards.get_card_by_ref(board, ref),
-         {:ok, index} <- move_index(params),
-         %Schemas.Stage{} = stage <- get_stage(board, params["stage"]),
+         %Schemas.Stage{} = stage <- move_stage(board, card, params["stage"]),
+         {:ok, index} <- move_index(board, card, stage, params),
          {:ok, card} <- Cards.move_card(card, stage, index, :agent) do
       render(conn, :show,
         board: board,
@@ -512,16 +512,72 @@ defmodule HamacaWeb.Api.CardController do
 
   # 1-based `position` from the API maps to move_card's 0-based index; a
   # missing position appends (move_card clamps a large index to the end).
-  defp move_index(%{"position" => p}) when is_integer(p), do: {:ok, p - 1}
+  # RE530 — no `stage` means "stay where you are": a reorder within the card's current stage.
+  defp move_stage(board, card, nil), do: Boards.get_stage(board, card.stage_id)
+  defp move_stage(board, _card, stage_id), do: get_stage(board, stage_id)
 
-  defp move_index(%{"position" => p}) when is_binary(p) do
-    case Integer.parse(p) do
+  # RE530 — at most one of `position` (1-based), `before` / `after` (a card ref); none is the
+  # bottom. The index is relative to the already-resolved target `stage`.
+  defp move_index(board, card, stage, params) do
+    case placements(params) do
+      [] -> {:ok, Cards.append_index()}
+      [{:position, position}] -> position_index(position)
+      [{side, anchor_ref}] -> anchor_index(board, card, stage, side, anchor_ref)
+      _many -> {:error, {:invalid_request, "send at most one of position, before or after"}}
+    end
+  end
+
+  defp placements(params) do
+    for {key, placement} <- [{"position", :position}, {"before", :before}, {"after", :after}],
+        not is_nil(params[key]),
+        do: {placement, params[key]}
+  end
+
+  defp position_index(position) when is_integer(position), do: {:ok, position - 1}
+
+  defp position_index(position) when is_binary(position) do
+    case Integer.parse(position) do
       {int, ""} -> {:ok, int - 1}
       _ -> :error
     end
   end
 
-  defp move_index(_params), do: {:ok, 1_000_000}
+  defp position_index(_position), do: :error
+
+  defp anchor_index(_board, _card, _stage, _side, anchor_ref) when not is_binary(anchor_ref),
+    do: {:error, {:invalid_request, "before and after take a card ref"}}
+
+  defp anchor_index(board, card, stage, side, anchor_ref) do
+    with {:ok, anchor} <- fetch_anchor_card(board, card, anchor_ref) do
+      case Cards.anchor_index(card, stage, anchor, side) do
+        {:ok, index} -> {:ok, index}
+        {:error, :anchor_not_in_stage} -> {:error, {:anchor_not_in_stage, anchor_misplaced(board, anchor, stage)}}
+      end
+    end
+  end
+
+  # Self-anchoring is judged by the resolved card, not the raw ref: two spellings of one ref
+  # resolve to the same card.
+  defp fetch_anchor_card(board, card, anchor_ref) do
+    case Cards.get_card_by_ref(board, anchor_ref) do
+      nil ->
+        {:error, :not_found}
+
+      %Schemas.Card{id: id} when id == card.id ->
+        {:error, {:invalid_request, "a card can't be placed before or after itself"}}
+
+      anchor ->
+        {:ok, anchor}
+    end
+  end
+
+  defp anchor_misplaced(board, anchor, target_stage) do
+    %{
+      anchor: Cards.ref(board, anchor),
+      anchor_stage: Boards.stage_display_name(Boards.get_stage(board, anchor.stage_id)),
+      target_stage: Boards.stage_display_name(target_stage)
+    }
+  end
 
   # RE198 — `?q=` switches the index into search mode. `Cards.search/3` is the ONE definition
   # of what matches; nothing is re-implemented here. `include_done` is deliberately ignored in

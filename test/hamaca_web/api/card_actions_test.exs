@@ -255,6 +255,179 @@ defmodule HamacaWeb.Api.CardActionsTest do
            |> json_response(400)
   end
 
+  describe "POST /api/cards/:ref/move placement (RE530)" do
+    # The live cards of `stage`, top to bottom.
+    defp order(board, stage) do
+      board |> Cards.list_cards() |> Enum.filter(&(&1.stage_id == stage.id)) |> Enum.map(& &1.id)
+    end
+
+    defp move(conn, board, card, body), do: post(conn, ~p"/api/cards/#{ref(board, card)}/move", body)
+
+    defp moved?(card), do: Enum.any?(Activity.list_timeline(%Schemas.Card{id: card.id}), &(Map.get(&1, :type) == :moved))
+
+    test "before a card with no stage reorders within the card's current stage", ctx do
+      %{conn: conn, board: board, spec: spec} = ctx
+      x = insert(:card, stage: spec, position: 1)
+      y = insert(:card, stage: spec, position: 2)
+      z = insert(:card, stage: spec, position: 3)
+
+      body = conn |> move(board, z, %{"before" => ref(board, x)}) |> json_response(200)
+
+      assert body["data"]["stage_id"] == spec.id
+      assert order(board, spec) == [z.id, x.id, y.id]
+    end
+
+    test "after a card reorders in place and logs no :moved entry", ctx do
+      %{conn: conn, board: board, spec: spec} = ctx
+      z = insert(:card, stage: spec, position: 1)
+      x = insert(:card, stage: spec, position: 2)
+      y = insert(:card, stage: spec, position: 3)
+
+      assert conn |> move(board, x, %{"after" => ref(board, y)}) |> json_response(200)
+
+      assert order(board, spec) == [z.id, y.id, x.id]
+      refute moved?(x)
+      refute moved?(z)
+    end
+
+    test "a stage plus after places the card below the anchor in that stage", ctx do
+      %{conn: conn, board: board, spec: spec, code: code} = ctx
+      p = insert(:card, stage: code, position: 1)
+      r = insert(:card, stage: code, position: 2)
+      m = insert(:card, stage: spec, position: 1)
+
+      body = conn |> move(board, m, %{"stage" => code.id, "after" => ref(board, p)}) |> json_response(200)
+
+      assert body["data"]["stage_id"] == code.id
+      assert order(board, code) == [p.id, m.id, r.id]
+      assert moved?(m)
+    end
+
+    test "a stage plus before places the card above the anchor in that stage", ctx do
+      %{conn: conn, board: board, spec: spec, code: code} = ctx
+      p = insert(:card, stage: code, position: 1)
+      r = insert(:card, stage: code, position: 2)
+      m = insert(:card, stage: spec, position: 1)
+
+      assert conn |> move(board, m, %{"stage" => code.id, "before" => ref(board, p)}) |> json_response(200)
+
+      assert order(board, code) == [m.id, p.id, r.id]
+    end
+
+    test "position with no stage keeps the card in its stage at that slot", ctx do
+      %{conn: conn, board: board, spec: spec} = ctx
+      x = insert(:card, stage: spec, position: 1)
+      m = insert(:card, stage: spec, position: 2)
+
+      body = conn |> move(board, m, %{"position" => 1}) |> json_response(200)
+
+      assert body["data"]["stage_id"] == spec.id
+      assert order(board, spec) == [m.id, x.id]
+    end
+
+    test "an empty body keeps the card in its stage at the bottom", ctx do
+      %{conn: conn, board: board, spec: spec} = ctx
+      m = insert(:card, stage: spec, position: 1)
+      x = insert(:card, stage: spec, position: 2)
+
+      body = conn |> move(board, m, %{}) |> json_response(200)
+
+      assert body["data"]["stage_id"] == spec.id
+      assert order(board, spec) == [x.id, m.id]
+    end
+
+    test "more than one placement is a 422 invalid_request and moves nothing", ctx do
+      %{conn: conn, board: board, spec: spec} = ctx
+      x = insert(:card, stage: spec, position: 1)
+      y = insert(:card, stage: spec, position: 2)
+
+      for body <- [
+            %{"position" => 1, "before" => ref(board, y)},
+            %{"before" => ref(board, y), "after" => ref(board, y)}
+          ] do
+        error = conn |> move(board, x, body) |> json_response(422) |> Map.fetch!("error")
+        assert error["code"] == "invalid_request"
+        assert error["message"] == "send at most one of position, before or after"
+      end
+
+      reloaded = Cards.get_card_by_ref(board, ref(board, x))
+      assert {reloaded.stage_id, reloaded.position} == {spec.id, x.position}
+      assert order(board, spec) == [x.id, y.id]
+    end
+
+    test "an anchor in another stage is a 422 anchor_not_in_stage naming both stages", ctx do
+      %{conn: conn, board: board, spec: spec, code: code} = ctx
+      x = insert(:card, stage: spec, position: 1)
+      q = insert(:card, stage: code, position: 1)
+
+      error = conn |> move(board, x, %{"before" => ref(board, q)}) |> json_response(422) |> Map.fetch!("error")
+
+      assert error["code"] == "anchor_not_in_stage"
+      assert error["message"] == "#{ref(board, q)} is in Code, not Spec (anchor_not_in_stage)"
+      assert Cards.get_card_by_ref(board, ref(board, x)).stage_id == spec.id
+      assert order(board, code) == [q.id]
+    end
+
+    test "an anchor ref with no card on this board is a 404", %{conn: conn, board: board, spec: spec} do
+      x = insert(:card, stage: spec, position: 1)
+
+      assert conn
+             |> move(board, x, %{"after" => Cards.format_ref(board.key, 99_999)})
+             |> json_response(404)
+    end
+
+    test "an anchor ref belonging to another board's card is a 404", %{conn: conn, board: board, spec: spec} do
+      x = insert(:card, stage: spec, position: 1)
+      other_board = insert(:board)
+      foreign = insert(:card, stage: insert(:stage, board: other_board))
+
+      assert conn |> move(board, x, %{"before" => ref(other_board, foreign)}) |> json_response(404)
+    end
+
+    test "anchoring a card to itself is a 422 invalid_request", %{conn: conn, board: board, spec: spec} do
+      x = insert(:card, stage: spec, position: 1)
+
+      error = conn |> move(board, x, %{"before" => ref(board, x)}) |> json_response(422) |> Map.fetch!("error")
+
+      assert error["code"] == "invalid_request"
+      assert error["message"] == "a card can't be placed before or after itself"
+    end
+
+    test "a non-string anchor is a 422 invalid_request, not a crash", %{conn: conn, board: board, spec: spec} do
+      x = insert(:card, stage: spec, position: 1)
+
+      error = conn |> move(board, x, %{"before" => 42}) |> json_response(422) |> Map.fetch!("error")
+
+      assert error["code"] == "invalid_request"
+      assert error["message"] == "before and after take a card ref"
+    end
+
+    test "an archived card holding a slot doesn't skew a before placement", ctx do
+      %{conn: conn, board: board, spec: spec, code: code} = ctx
+      a = insert(:card, stage: spec, position: 1)
+      _b = insert(:card, stage: spec, position: 2, archived_at: ~U[2026-12-01 00:00:00Z])
+      y = insert(:card, stage: spec, position: 3)
+      m = insert(:card, stage: code, position: 1)
+
+      assert conn |> move(board, m, %{"stage" => spec.id, "before" => ref(board, y)}) |> json_response(200)
+
+      assert order(board, spec) == [a.id, m.id, y.id]
+    end
+
+    test "a same-stage reorder of a card with a parked run never trips would_strand_run", ctx do
+      %{conn: conn, board: board, code: code} = ctx
+      flow = insert(:flow, board: board, key: "code", stage_id: code.id)
+      other = insert(:card, stage: code, position: 1)
+      card = insert(:card, stage: code, position: 2)
+      insert(:run, card: card, flow_id: flow.id, flow_key: flow.key, status: :parked)
+
+      body = conn |> move(board, card, %{"before" => ref(board, other)}) |> json_response(200)
+
+      assert body["data"]["stage_id"] == code.id
+      assert order(board, code) == [card.id, other.id]
+    end
+  end
+
   test "comments without a body returns 400 instead of crashing", %{conn: conn, board: board, spec: spec} do
     card = insert(:card, stage: spec)
     assert conn |> post(~p"/api/cards/#{ref(board, card)}/comments", %{}) |> json_response(400)

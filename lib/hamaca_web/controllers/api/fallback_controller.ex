@@ -269,6 +269,18 @@ defmodule HamacaWeb.Api.FallbackController do
     )
   end
 
+  # RE530 — a move's `before` / `after` card isn't in the target stage. The message ends with the
+  # code because the CLI prints only `message`.
+  def call(conn, {:error, {:anchor_not_in_stage, %{anchor: anchor, anchor_stage: from, target_stage: to}}}) do
+    conn
+    |> put_status(:unprocessable_entity)
+    |> put_view(json: ErrorJSON)
+    |> render(:error,
+      code: "anchor_not_in_stage",
+      message: "#{anchor} is in #{from}, not #{to} (anchor_not_in_stage)"
+    )
+  end
+
   # RE458 — a card's target branch can't change under an active run: the run froze its target.
   def call(conn, {:error, :run_active}) do
     conn
