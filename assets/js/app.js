@@ -29,6 +29,7 @@ import TaskListDnD from "./hooks/task_list_dnd"
 import PreserveScroll from "./hooks/preserve_scroll"
 import StoryMapDnD from "./hooks/story_map_dnd"
 import StoryMapCursors from "./hooks/story_map_cursors"
+import StoryMapHeaderRows from "./hooks/story_map_header_rows"
 import BoardPager from "./hooks/board_pager"
 import BoardSearchInput from "./hooks/board_search_input"
 import CardKeyInput from "./hooks/card_key_input"
@@ -65,6 +66,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     PreserveScroll,
     StoryMapDnD,
     StoryMapCursors,
+    StoryMapHeaderRows,
     BoardPager,
     BoardSearchInput,
     CardKeyInput,

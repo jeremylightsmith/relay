@@ -1200,7 +1200,18 @@ defmodule HamacaWeb.BoardLive do
           open={@tray_open}
           open_ref={@open_ref}
         />
-        <div id="story-map-surface" class="relative min-w-0 flex-1 overflow-auto">
+        <%!--
+        RE527 — StoryMapHeaderRows writes the activity row's measured height to
+        `--story-map-h1` here, and it inherits into #story-map-grid, where the step row pins at
+        `top:var(--story-map-h1, 56px)`. The hook sits on the surface, not the grid, because the
+        grid's server-rendered `style` changes with the map; the hook re-applies the value in
+        `updated()` after each patch.
+        --%>
+        <div
+          id="story-map-surface"
+          phx-hook="StoryMapHeaderRows"
+          class="relative min-w-0 flex-1 overflow-auto"
+        >
           <%!--
           RE257 — the cursor overlay. Absolutely positioned at the scroll container's
           CONTENT origin (which is #story-map-grid's origin) and 0x0, so its children are

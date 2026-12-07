@@ -386,7 +386,7 @@ defmodule HamacaWeb.StoryMapComponentsTest do
       assert html =~ "RELEASE ↓"
       # corner + grid geometry — artboard lines ~424, ~426
       assert html =~ "grid-template-columns:128px 156px 156px"
-      assert html =~ "grid-template-rows:56px 40px auto"
+      assert html =~ "grid-template-rows:minmax(56px, auto) minmax(40px, auto) auto"
       assert html =~ "grid-row:1 / span 2"
       assert html =~ ~s(id="story-map-activity-1")
       assert html =~ "Onboard &amp; access"
@@ -540,7 +540,7 @@ defmodule HamacaWeb.StoryMapComponentsTest do
 
       # colTemplate ends ' 58px' (artboard line ~492); rowsTemplate ends ' 44px' (line ~493).
       assert html =~ "grid-template-columns:128px 156px 156px 58px"
-      assert html =~ "grid-template-rows:56px 40px auto 44px"
+      assert html =~ "grid-template-rows:minmax(56px, auto) minmax(40px, auto) auto 44px"
 
       button = style_of(html, "#story-map-add-activity")
       assert button =~ "width:34px;height:34px"
@@ -555,7 +555,7 @@ defmodule HamacaWeb.StoryMapComponentsTest do
       html = grid_html()
 
       # Two columns of grid content, so the add-activity cell is grid-column 4 (1 = the rail).
-      assert html =~ "grid-column:4;grid-row:1 / span 2;position:sticky;top:0;z-index:22;"
+      assert html =~ "grid-column:4;grid-row:1 / span 2;align-self:stretch;position:sticky;top:0;z-index:22;"
       assert html =~ "background:var(--color-field-hover);border-bottom:1px solid var(--color-base-300)"
     end
 
@@ -1113,7 +1113,7 @@ defmodule HamacaWeb.StoryMapComponentsTest do
       assert html =~ "1 steps · merged"
 
       assert style_of(html, "#story-map-merged-1") ==
-               "grid-column:2;grid-row:2;position:sticky;top:56px;z-index:20;" <>
+               "grid-column:2;grid-row:2;align-self:stretch;position:sticky;top:var(--story-map-h1, 56px);z-index:20;" <>
                  "background:var(--color-base-200);border-right:2px solid color-mix(in oklab, var(--color-base-content) 25%, var(--color-base-100));" <>
                  "border-bottom:2px solid color-mix(in oklab, var(--color-base-content) 25%, var(--color-base-100));padding:7px 9px;font-size:10.5px;" <>
                  "color:color-mix(in oklab, var(--color-base-content) 55%, transparent);display:flex;align-items:center;gap:6px;"
@@ -1787,7 +1787,7 @@ defmodule HamacaWeb.StoryMapComponentsTest do
       assert row =~ "grid-row:4"
       assert row =~ "grid-column:1 / -1"
       assert html =~ "grid-column:1;grid-row:5;position:sticky;left:0;z-index:16;"
-      assert html =~ "grid-template-rows:56px 40px auto 34px 44px"
+      assert html =~ "grid-template-rows:minmax(56px, auto) minmax(40px, auto) auto 34px 44px"
     end
 
     test "one hidden release reads in the singular" do
@@ -1831,7 +1831,7 @@ defmodule HamacaWeb.StoryMapComponentsTest do
 
       refute matches?(html, "#story-map-hidden-releases-row")
       assert html =~ "grid-column:1;grid-row:4;position:sticky;left:0;z-index:16;"
-      assert html =~ "grid-template-rows:56px 40px auto 44px"
+      assert html =~ "grid-template-rows:minmax(56px, auto) minmax(40px, auto) auto 44px"
     end
   end
 
@@ -1857,6 +1857,160 @@ defmodule HamacaWeb.StoryMapComponentsTest do
         |> Enum.find(&(&1 |> LazyHTML.text() |> String.trim() == "Show"))
 
       assert show |> LazyHTML.attribute("style") |> List.first() =~ "color:var(--color-primary)"
+    end
+  end
+
+  # RE527 — `grid/1`'s board with the card's two long names, so the headers have to wrap.
+  defp long_names_grid do
+    activity = %StoryActivity{
+      id: 1,
+      board_id: 1,
+      name: "Nudge me when I drift off task during a focus block",
+      position: 1
+    }
+
+    step = %StoryStep{
+      id: 10,
+      board_id: 1,
+      story_activity_id: 1,
+      name: "Tomato sends the right data to be summarized to the server",
+      position: 1
+    }
+
+    releases = [%Release{id: 100, board_id: 1, name: "MVP", position: 1}]
+
+    StoryMapGrid.build(
+      [activity],
+      [step],
+      releases,
+      [
+        card(1, story_activity_id: 1, story_step_id: 10, release_id: 100),
+        card(2, story_activity_id: 1, release_id: 100)
+      ],
+      nil
+    )
+  end
+
+  # Every `style` in the rendered grid, in document order.
+  defp all_styles(html) do
+    html |> LazyHTML.from_fragment() |> LazyHTML.query("[style]") |> LazyHTML.attribute("style")
+  end
+
+  defp style_with_prefix(html, prefix), do: Enum.find(all_styles(html), &String.starts_with?(&1, prefix))
+
+  # The `style` of the element that is the direct parent of `selector`'s first match.
+  defp parent_style_of(html, child_selector) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query(":has(> #{child_selector})")
+    |> LazyHTML.attribute("style")
+    |> List.last()
+    |> Kernel.||("")
+  end
+
+  describe "RE527 — header rows grow to fit" do
+    @step_top "top:var(--story-map-h1, 56px);"
+    @truncation_tokens ["ellipsis", "nowrap", "line-clamp", "overflow:hidden"]
+
+    test "the two header tracks are minmax(56px, auto) and minmax(40px, auto)" do
+      assert style_of(grid_html(), "#story-map-grid") =~
+               "grid-template-rows:minmax(56px, auto) minmax(40px, auto) auto 44px;"
+    end
+
+    test "a step header stretches to its row and pins under the measured activity row" do
+      assert style_of(grid_html(), "#story-map-step-10") =~
+               "grid-row:2;align-self:stretch;position:sticky;top:var(--story-map-h1, 56px);z-index:20;"
+    end
+
+    test "the merged header stretches and pins at var(--story-map-h1, 56px)" do
+      assert style_of(grid_html(merged_grid()), "#story-map-merged-1") ==
+               "grid-column:2;grid-row:2;align-self:stretch;position:sticky;top:var(--story-map-h1, 56px);z-index:20;" <>
+                 "background:var(--color-base-200);border-right:2px solid color-mix(in oklab, var(--color-base-content) 25%, var(--color-base-100));" <>
+                 "border-bottom:2px solid color-mix(in oklab, var(--color-base-content) 25%, var(--color-base-100));padding:7px 9px;font-size:10.5px;" <>
+                 "color:color-mix(in oklab, var(--color-base-content) 55%, transparent);display:flex;align-items:center;gap:6px;"
+    end
+
+    test "the — No step yet header stretches and pins at the variable" do
+      style = style_of(grid_html(no_step_cards_grid()), "#story-map-no-step-1")
+
+      assert style =~ "align-self:stretch;"
+      assert style =~ @step_top
+    end
+
+    test "the bare ＋ Add step button stretches and pins at the variable" do
+      html = grid_html(empty_activity_grid())
+      style = style_of(html, "button#story-map-no-step-1")
+
+      assert matches?(html, "button#story-map-no-step-1")
+      assert style =~ "align-self:stretch;"
+      assert style =~ @step_top
+    end
+
+    test "the draft step column stretches and pins at the variable" do
+      style = style_of(grid_html(empty_activity_grid({:step, 1}), {:step, 1}), "#story-map-draft-1")
+
+      assert style =~ "align-self:stretch;"
+      assert style =~ @step_top
+    end
+
+    test "both header backing bands stretch; row 2's pins at the variable" do
+      html = grid_html()
+
+      assert style_with_prefix(html, "grid-column:1 / -1;grid-row:2;") ==
+               "grid-column:1 / -1;grid-row:2;align-self:stretch;position:sticky;top:var(--story-map-h1, 56px);z-index:8;background:var(--color-field-hover);"
+
+      assert style_with_prefix(html, "grid-column:1 / -1;grid-row:1;") ==
+               "grid-column:1 / -1;grid-row:1;align-self:stretch;position:sticky;top:0;z-index:8;background:var(--color-field-hover);"
+    end
+
+    test "the corner and the add-activity cell stretch across both header rows" do
+      html = grid_html()
+
+      corner =
+        html
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#story-map-grid > div")
+        |> Enum.find(&(LazyHTML.text(&1) =~ "RELEASE ↓"))
+        |> LazyHTML.attribute("style")
+        |> List.first()
+
+      assert corner =~ "grid-row:1 / span 2;align-self:stretch;"
+      assert parent_style_of(html, "#story-map-add-activity") =~ "grid-row:1 / span 2;align-self:stretch;"
+    end
+
+    test "no rendered style pins the step row at a literal top:56px" do
+      refute grid_html() =~ "top:56px"
+    end
+
+    test "a long step name wraps instead of truncating" do
+      html = grid_html(long_names_grid())
+      style = style_of(html, "#story-map-name-step-10")
+
+      assert style =~ "min-width:0;"
+      for token <- @truncation_tokens, do: refute(style =~ token)
+      assert html =~ "Tomato sends the right data to be summarized to the server"
+    end
+
+    test "a long activity name wraps instead of truncating" do
+      html = grid_html(long_names_grid())
+      style = style_of(html, "#story-map-name-activity-1")
+
+      assert style =~ "min-width:0;"
+      for token <- @truncation_tokens, do: refute(style =~ token)
+      assert html =~ "Nudge me when I drift off task during a focus block"
+    end
+
+    test "the activity name row aligns to the top of a wrapped name" do
+      parent = parent_style_of(grid_html(long_names_grid()), "#story-map-name-activity-1")
+
+      assert parent =~ "display:flex;align-items:flex-start;gap:6px;"
+    end
+
+    test "both name spans use the mockup's 1.3 line-height" do
+      html = grid_html()
+
+      assert style_of(html, "#story-map-name-activity-1") =~ "line-height:1.3;"
+      assert style_of(html, "#story-map-name-step-10") =~ "line-height:1.3;"
     end
   end
 

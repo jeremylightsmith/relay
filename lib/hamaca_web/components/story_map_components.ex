@@ -929,7 +929,9 @@ defmodule HamacaWeb.StoryMapComponents do
         draggable={to_string(not @read_only and @edit != {:activity, band.activity.id})}
         style={band_style(band)}
       >
-        <div style="display:flex;align-items:center;gap:6px;">
+        <%!-- RE527 — line-height:1.3 puts the ⠿ grip on the name's line box, so a resting band
+              fits the 56px activity-row minimum (at the default line-height it was 57px). --%>
+        <div style="display:flex;align-items:flex-start;gap:6px;line-height:1.3;">
           <span :if={not @read_only} style={grip_style(:activity)}>⠿</span>
           <.header_name
             kind="activity"
@@ -1511,7 +1513,7 @@ defmodule HamacaWeb.StoryMapComponents do
         editing={@edit == {:step, @column.step && @column.step.id}}
         edit_name={@edit_name}
         read_only={@read_only}
-        style="flex:1;"
+        style="flex:1;min-width:0;line-height:1.3;"
       />
       <.delete_button
         :if={not @read_only}
@@ -1815,7 +1817,7 @@ defmodule HamacaWeb.StoryMapComponents do
     add_activity = if draft == :activity, do: "156px", else: "58px"
 
     "display:grid;grid-template-columns:128px #{columns} #{add_activity};" <>
-      "grid-template-rows:#{@h1}px #{@h2}px #{rows}#{hidden} 44px;align-items:start;min-width:max-content;"
+      "grid-template-rows:minmax(#{@h1}px, auto) minmax(#{@h2}px, auto) #{rows}#{hidden} 44px;align-items:start;min-width:max-content;"
   end
 
   # Artboard `inputStyle`, line ~404.
@@ -1834,7 +1836,7 @@ defmodule HamacaWeb.StoryMapComponents do
   defp add_activity_style(grid, draft) do
     padding = if draft == :activity, do: "padding:0 8px;", else: ""
 
-    "grid-column:#{length(grid.columns) + 2};grid-row:1 / span 2;position:sticky;top:0;" <>
+    "grid-column:#{length(grid.columns) + 2};grid-row:1 / span 2;align-self:stretch;position:sticky;top:0;" <>
       "z-index:22;background:var(--color-field-hover);border-bottom:#{@gl_light};" <>
       "display:flex;align-items:center;justify-content:center;#{padding}"
   end
@@ -1865,17 +1867,23 @@ defmodule HamacaWeb.StoryMapComponents do
   end
 
   defp corner_style do
-    "grid-column:1;grid-row:1 / span 2;position:sticky;top:0;left:0;z-index:35;" <>
+    "grid-column:1;grid-row:1 / span 2;align-self:stretch;position:sticky;top:0;left:0;z-index:35;" <>
       "background:var(--color-field-hover);border-right:#{@gl_strong};border-bottom:#{@gl_strong};" <>
       "display:flex;align-items:flex-end;padding:8px 12px;"
   end
 
+  # RE527 — the step row pins under the activity row at its MEASURED height: the
+  # `StoryMapHeaderRows` hook writes `--story-map-h1` from the grid's resolved first track, and
+  # with no JS the fallback is the row's `@h1` minimum, i.e. the pre-RE527 offset. A plain
+  # function, like `band_backing/1`, because `@h1` inside `~H` would read `assigns.h1`.
+  defp step_row_top, do: "top:var(--story-map-h1, #{@h1}px);"
+
   defp band_backing(1) do
-    "grid-column:1 / -1;grid-row:1;position:sticky;top:0;z-index:8;background:var(--color-field-hover);"
+    "grid-column:1 / -1;grid-row:1;align-self:stretch;position:sticky;top:0;z-index:8;background:var(--color-field-hover);"
   end
 
   defp band_backing(2) do
-    "grid-column:1 / -1;grid-row:2;position:sticky;top:#{@h1}px;z-index:8;background:var(--color-field-hover);"
+    "grid-column:1 / -1;grid-row:2;align-self:stretch;position:sticky;#{step_row_top()}z-index:8;background:var(--color-field-hover);"
   end
 
   # RE351 — a complete lane's stripe takes the success tint regardless of the alternation.
@@ -1931,7 +1939,8 @@ defmodule HamacaWeb.StoryMapComponents do
 
   # Artboard `nameStyle`, line ~431.
   defp activity_name_style,
-    do: "font-size:13px;font-weight:600;color:color-mix(in oklab, var(--color-base-content) 90%, transparent);"
+    do:
+      "font-size:13px;font-weight:600;color:color-mix(in oklab, var(--color-base-content) 90%, transparent);min-width:0;line-height:1.3;"
 
   defp band_style(band) do
     "grid-column:#{band.start + 2} / span #{band.span};grid-row:1;align-self:stretch;" <>
@@ -1967,7 +1976,7 @@ defmodule HamacaWeb.StoryMapComponents do
   defp column_header_style(column, index, false), do: column_header_style(column, index)
 
   defp column_header_style(%{merged?: true}, index) do
-    "grid-column:#{index + 2};grid-row:2;position:sticky;top:#{@h1}px;z-index:20;" <>
+    "grid-column:#{index + 2};grid-row:2;align-self:stretch;position:sticky;#{step_row_top()}z-index:20;" <>
       "background:var(--color-base-200);border-right:#{@gl_strong};border-bottom:#{@gl_strong};" <>
       "padding:7px 9px;font-size:10.5px;color:color-mix(in oklab, var(--color-base-content) 55%, transparent);" <>
       "display:flex;align-items:center;gap:6px;"
@@ -1990,7 +1999,7 @@ defmodule HamacaWeb.StoryMapComponents do
     # ~457: `(bare ? 'cursor:pointer;' : '')`).
     cursor = if column.bare?, do: "cursor:pointer;", else: ""
 
-    "grid-column:#{index + 2};grid-row:2;position:sticky;top:#{@h1}px;z-index:20;" <>
+    "grid-column:#{index + 2};grid-row:2;align-self:stretch;position:sticky;#{step_row_top()}z-index:20;" <>
       "background:#{background};border-right:#{border_right};border-bottom:#{@gl_strong};" <>
       "padding:7px 9px;font-size:11.5px;font-weight:600;color:#{color};" <>
       "display:flex;align-items:center;gap:6px;#{cursor}"
