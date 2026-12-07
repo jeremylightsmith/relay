@@ -166,7 +166,9 @@ defmodule HamacaWeb.OAuthControllerTest do
       assert doc |> LazyHTML.query("#consent-cancel") |> Enum.count() == 1
 
       refute html =~ "via Claude"
-      refute html =~ "Connections"
+
+      assert text(doc, "#consent-revoke-note") == "You can revoke this anytime from your avatar menu → Connections."
+      assert text(doc, ~s(#consent-revoke-note a[href="/account/connections"])) == "Connections"
     end
 
     test "widens form-action to the redirect URI's origin and Google sign-in, nothing else (scenario 6)",

@@ -112,6 +112,9 @@ defmodule HamacaWeb.Router do
       # RE460 — the board owner's plan: Free board count, card, payments, cancel/resume. 404 while billing
       # is disabled (a self-hosted install).
       live "/account/billing", BillingLive
+      # RE521 — the user's Claude connections: the MCP URL, setup steps, what Claude can do, and
+      # the connected clients. Not gated by billing.
+      live "/account/connections", ConnectionsLive
       live "/board/:slug", BoardLive
       # RE264 — the story map is a second lens on the SAME board, and clicking a card must open
       # the full card drawer in place. The drawer's ~50 assigns and ~40 events live in

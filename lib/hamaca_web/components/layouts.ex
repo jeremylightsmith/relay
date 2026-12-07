@@ -165,6 +165,11 @@ defmodule HamacaWeb.Layouts do
               <.icon name="hero-credit-card" class="size-4" /> Billing
             </.link>
           </li>
+          <li>
+            <.link navigate={~p"/account/connections"} id="connections-link">
+              <.icon name="hero-link" class="size-4" /> Connections
+            </.link>
+          </li>
           <li :if={Scope.superadmin?(@current_scope)}>
             <.link navigate={~p"/admin"} id="admin-link">
               <.icon name="hero-shield-check" class="size-4" /> Admin

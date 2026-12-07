@@ -811,6 +811,17 @@ sharing behavior.
   refresh tokens `refresh_token_ttl_seconds/0` (30 d); every mint deletes the grant's expired
   tokens. Auth bumps `grant.last_used_at`, throttled by `Accounts.last_used_throttle_seconds/0`
   (the same throttle user tokens use). `list_grants/1` and `revoke_grant/2` back disconnecting.
+  **On the web (RE521):** `HamacaWeb.ConnectionsLive` (`/account/connections`, in the
+  `:require_authenticated` live_session; the avatar menu's **Connections** item, directly under
+  Billing and never gated by `Billing.enabled?/0`). It shows `OAuthMetadata.resource_url/0` and
+  the Claude Code `claude mcp add` command (each with the shared `copy_button/1`), renders
+  `capabilities/1` for the user's board count through
+  `HamacaWeb.ConnectionComponents.claude_capabilities/1` (the same component as the consent
+  screen), and lists `list_grants/1` (connected date, last use) with **Revoke** (behind a confirm)
+  → `revoke_grant/2`, which flashes the client's name; an id that isn't one of the listed grants
+  flashes "That connection is already gone." and reloads the list. It has no PubSub topic, so
+  `last_used_at` (and a revoke in another tab) shows on reload. The consent screen's footer links
+  to it.
   `capabilities/1` is the **one** definition of the consent bullets (what a connection can and
   can't do). Errors are the OAuth vocabulary: `:invalid_request`, `:invalid_client`,
   `:invalid_grant`, `:invalid_redirect_uri`, `:invalid_client_metadata`. Depends on Accounts,

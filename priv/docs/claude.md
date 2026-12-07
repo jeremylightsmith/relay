@@ -19,6 +19,9 @@ If you host your own Hamaca, use your server's main address with `/mcp` on the e
 `https://boards.example.com/mcp`. Use the main address, not another name that points at the
 same server, or sign-in won't match.
 
+The **Connections** page in Hamaca (your avatar menu → **Connections**) shows your server's
+exact address with a Copy button.
+
 ## claude.ai, Claude Desktop and the Claude mobile app
 
 1. In claude.ai, open **Settings → Connectors** and click **Add custom connector**.
@@ -53,5 +56,6 @@ questions or move cards. You still do those on the board or in the Hamaca app.
 
 ## Disconnecting
 
-You can remove the connector in Claude at any time. A way to revoke a connection from inside
-Hamaca is coming in a later release.
+To disconnect, open your avatar menu → **Connections** (`/account/connections`), find the
+client and click **Revoke**. That client is signed out right away, and anything it already
+added stays on your boards. You can also remove the connector in Claude.

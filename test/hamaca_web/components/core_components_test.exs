@@ -46,6 +46,43 @@ defmodule HamacaWeb.CoreComponentsTest do
       html = render_component(&CoreComponents.copy_button/1, id: "copy-z", text: "x")
       assert html =~ ~s(aria-label="Copy")
     end
+
+    # RE521 — the Connections page's labelled variant: a visible "Copy" / "Copied" button.
+    test "labelled renders a small visible-text button that flips to Copied" do
+      html =
+        render_component(&CoreComponents.copy_button/1,
+          id: "copy-l",
+          text: "https://x/mcp",
+          label: "Copy MCP server URL",
+          labelled: true,
+          class: "join-item"
+        )
+
+      doc = LazyHTML.from_fragment(html)
+      button = LazyHTML.query(doc, "button#copy-l")
+
+      assert [class] = LazyHTML.attribute(button, "class")
+      assert class =~ "btn btn-sm"
+      assert class =~ "join-item"
+      assert class =~ "data-[copied=true]:text-success"
+      refute class =~ "btn-ghost"
+      refute class =~ "btn-xs"
+      refute class =~ "btn-square"
+
+      idle = LazyHTML.query(doc, ".copy-button-idle")
+      assert idle |> LazyHTML.query(".hero-clipboard-document") |> Enum.count() == 1
+      assert LazyHTML.text(idle) =~ "Copy"
+
+      done = LazyHTML.query(doc, ".copy-button-done.hidden")
+      assert done |> LazyHTML.query(".hero-check") |> Enum.count() == 1
+      assert LazyHTML.text(done) =~ "Copied"
+      assert done |> LazyHTML.query(".sr-only") |> Enum.count() == 0
+
+      assert LazyHTML.attribute(button, "data-copy-text") == ["https://x/mcp"]
+      assert LazyHTML.attribute(button, "aria-label") == ["Copy MCP server URL"]
+      assert [hook] = LazyHTML.attribute(button, "phx-hook")
+      assert hook =~ "CopyButton"
+    end
   end
 
   describe "member_stack/1" do

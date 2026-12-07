@@ -478,6 +478,30 @@ defmodule Hamaca.ConnectionsTest do
       assert %OAuthClient{client_name: "claude.ai"} = first.oauth_client
       assert %OAuthClient{} = second.oauth_client
     end
+
+    # RE521 task 3, scenario 7
+    test "lists exactly the user's live grants: not revoked ones, not another user's" do
+      a = insert(:user)
+      live = insert(:oauth_grant, user: a)
+      _revoked = insert(:oauth_grant, user: a, revoked_at: ~U[2026-03-01 00:00:00Z])
+      _b_live = insert(:oauth_grant, user: insert(:user))
+
+      assert [only] = Connections.list_grants(a)
+      assert only.id == live.id
+    end
+
+    # RE521 task 3, scenario 8
+    test "revoking deletes the grant's tokens but keeps the user's cards and comments" do
+      %{user: a, grant: grant} = connect!()
+      card = insert(:card)
+      comment = insert(:comment, card: card, user: a)
+
+      assert :ok = Connections.revoke_grant(a, grant.id)
+
+      assert Repo.get(Schemas.Card, card.id)
+      assert Repo.get(Schemas.Comment, comment.id)
+      assert Repo.aggregate(from(t in OAuthToken, where: t.grant_id == ^grant.id), :count) == 0
+    end
   end
 
   # Scenario 21

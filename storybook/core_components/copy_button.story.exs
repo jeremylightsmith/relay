@@ -19,6 +19,16 @@ defmodule Storybook.Components.CoreComponents.CopyButton do
           text: "re-324-fix-long-links-including-prs-and-this-is-a-very-long-branch-name",
           label: "Copy branch name"
         }
+      },
+      %Variation{
+        id: :labelled,
+        description: "RE521 — visible Copy / Copied text, e.g. joined to the Connections page's MCP URL input.",
+        attributes: %{
+          id: "copy-button-story-labelled",
+          text: "https://hamaca.app/mcp",
+          label: "Copy MCP server URL",
+          labelled: true
+        }
       }
     ]
   end

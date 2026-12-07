@@ -4127,14 +4127,46 @@ defmodule HamacaWeb.CoreComponents do
   styled with `data-[copied=true]:` / `group-data-[copied=true]:` variants, so it uses theme
   tokens only.
 
+  `labelled` (RE521) renders a small button with visible "Copy" / "Copied" text instead of the
+  bare icon, e.g. joined to a read-only input.
+
   ## Examples
 
       <.copy_button id="card-branch-copy" text={@card.branch} label="Copy branch name" />
+
+      <div class="join">
+        <input readonly value={@url} class="input input-sm join-item" />
+        <.copy_button id="url-copy" text={@url} label="Copy URL" labelled class="join-item" />
+      </div>
   """
   attr :id, :string, required: true
   attr :text, :string, required: true, doc: "the exact string written to the clipboard"
   attr :label, :string, default: "Copy", doc: "the accessible name (aria-label and title)"
+  attr :labelled, :boolean, default: false, doc: ~s(show visible "Copy" / "Copied" text beside the icon)
   attr :class, :any, default: nil
+
+  # RE521 — the labelled variant: visible "Copy" / "Copied" text. Same `.CopyButton` hook (a
+  # colocated hook name is module-scoped, so it resolves without a second script tag).
+  def copy_button(%{labelled: true} = assigns) do
+    ~H"""
+    <button
+      type="button"
+      id={@id}
+      phx-hook=".CopyButton"
+      data-copy-text={@text}
+      aria-label={@label}
+      title={@label}
+      class={["group btn btn-sm shrink-0 data-[copied=true]:text-success", @class]}
+    >
+      <span class="copy-button-idle inline-flex items-center gap-1 group-data-[copied=true]:hidden">
+        <.icon name="hero-clipboard-document" class="size-4" /> Copy
+      </span>
+      <span class="copy-button-done hidden items-center gap-1 group-data-[copied=true]:inline-flex">
+        <.icon name="hero-check" class="size-4" /> Copied
+      </span>
+    </button>
+    """
+  end
 
   def copy_button(assigns) do
     ~H"""
