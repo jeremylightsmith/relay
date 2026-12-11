@@ -7,17 +7,22 @@ touches `flutter/**`. Build number = the GitHub run number.
 
 | | iOS | Android |
 | --- | --- | --- |
-| App identifier | `app.hamaca.Hamaca` | `com.jeremylightsmith.relay` (not shipped as Hamaca yet — [RE485 Ship Hamaca on Android (Play internal testing)]) |
+| App identifier | `app.hamaca.Hamaca` | `app.hamaca.hamaca` |
 | Signing | fastlane `match` (certs in a private git repo) | upload keystore + `key.properties` |
 | Target | TestFlight | Play Store internal testing |
 
 - **Apple Team ID:** `CR8KT24FBH` · **App Store Connect Apple ID:** `6827052680`
-- **Production host:** `https://hamaca.app`. Release builds bake it in from the
-  `RELAY_BASE_URL` dart-define (`ios/fastlane/Fastfile` → `lib/config.dart`).
+- **Production host:** `https://hamaca.app`. Release builds on both platforms bake
+  it in from the `RELAY_BASE_URL` dart-define (`ios/fastlane/Fastfile` and
+  `android/fastlane/Fastfile` → `lib/config.dart`).
   **Human step:** the deploy runner reads `RELAY_BASE_URL` from its `.envrc.local`
   (not in the repo) — set it to `https://hamaca.app` (as `.envrc.local.example`
   shows) and restart the runner. Set `GOOGLE_IOS_CLIENT_ID` there to the Hamaca
   iOS OAuth client too; its reversed form is the URL scheme in `Runner/Info.plist`.
+  Both platforms also need `GOOGLE_SERVER_CLIENT_ID` (the *web* OAuth client,
+  google_sign_in's `serverClientId`). Android gets only that one: it passes no
+  `clientId` and matches its Android OAuth client by package + signing SHA-1, and
+  `bin/deploy_android.sh` fails loudly without it once the Play credentials exist.
 - **Push topic:** `APNS_TOPIC = 'app.hamaca.Hamaca'` in `fly.toml`. Tokens the
   legacy Relay app registered get `400 DeviceTokenNotForTopic` and are pruned.
 - **iOS local dev signing:** Xcode automatic signing (already pinned to the team in
@@ -95,7 +100,7 @@ Set these on the **relay** repo (Settings → Secrets and variables → Actions)
 
 ### 1. Create the app record
 
-**Play Console → Create app** → package name `com.jeremylightsmith.relay`.
+**Play Console → Create app** → package name `app.hamaca.hamaca`.
 
 ### 2. Generate an upload keystore
 
@@ -123,7 +128,10 @@ with the *Release manager* role, download its JSON key.
 **Secrets:** `ANDROID_KEYSTORE_BASE64` (`base64 -i upload-keystore.jks`),
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`,
 `PLAY_STORE_CONFIG_JSON_BASE64` (`base64 -i service-account.json`).
-**Variables:** `ANDROID_KEY_ALIAS` (e.g. `upload`).
+**Variables:** `ANDROID_KEY_ALIAS` (e.g. `upload`), `GOOGLE_SERVER_CLIENT_ID` (the web
+OAuth client id; required, the release build can't sign in with Google without it) and
+`RELAY_BASE_URL` (optional, defaults to the dev host). The runner deploy reads the same names
+from `.envrc.local`.
 
 > Note: Play Store won't accept an upload via the API until the **first AAB has been
 > uploaded manually** through the Play Console (Google's one-time requirement).
@@ -165,9 +173,39 @@ App Store Connect.
     mise exec -- fastlane ios upload_listing
   ```
 
+## Store listing (Android)
+
+The Google Play listing is committed as fastlane `supply` files under
+`android/fastlane/metadata/android/en-US/`:
+
+- `title.txt` (`Hamaca`), `short_description.txt` (`Hammock Driven Development`) and
+  `full_description.txt`, a byte-for-byte copy of the App Store `description.txt`.
+  `bin/test_deploy.py` (`PlayListingTest`) holds Play's length limits (30 / 80 / 4000) and the
+  byte identity.
+- `images/icon.png`: a copy of `docs/brand/exports/android/play-store-512.png` (512×512).
+- `images/featureGraphic.png`: a copy of `docs/brand/exports/android/feature-graphic.png`
+  (1024×500, the brand lockup). `supply` reads these names exactly, case included.
+- `images/phoneScreenshots/*.png`: the same four framed shots as iOS, at 1080×1920 (see
+  [Store screenshots](#store-screenshots)).
+
+The deploy lane (`upload_internal`) uploads only the bundle (`skip_upload_metadata`,
+`skip_upload_images` and `skip_upload_screenshots` are all `true`), so the listing goes up
+**once, by hand**. From `flutter/android`, with the Play service-account JSON:
+
+```bash
+mise exec -- fastlane supply --package_name app.hamaca.hamaca \
+  --json_key /path/to/service-account.json \
+  --metadata_path fastlane/metadata/android \
+  --skip_upload_apk true --skip_upload_aab true --skip_upload_changelogs true \
+  --changes_not_sent_for_review true
+```
+
+This only updates the listing draft. Nothing here **ever submits for review**; sending the app
+for review is a human step in the Play Console.
+
 ## Store screenshots
 
-The four App Store shots (Needs you, Board, Review, Answer) are real captures of the app,
+The four store shots (Needs you, Board, Review, Answer) are real captures of the app,
 taken on an iPhone 6.9" simulator against a **local dev server** seeded with "Forkful", a
 recipe-site board owned by the dev user. Nothing is staged on prod. Re-render them in three
 steps, from the repo root:
@@ -181,6 +219,9 @@ steps, from the repo root:
    `HAMACA_SHOT <name>` marker into `ios/fastlane/screenshots_raw/en-US/`.
 3. **Render**: `node bin/store-screenshots.mjs` frames and captions the raw shots into
    `ios/fastlane/screenshots/en-US/` at 1320×2868, as the store-listing mockup draws them.
+   `node bin/store-screenshots.mjs android` renders the same four into
+   `android/fastlane/metadata/android/en-US/images/phoneScreenshots/` at 1080×1920 for Play
+   (the iPhone captures, fitted by height in the same ink frame, with tint at the sides).
 
 The raw captures sit outside `screenshots/` so `deliver` never uploads them. The recipe photo
 in the seeded mockups is CC0, so the shots need no credit

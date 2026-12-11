@@ -1,4 +1,4 @@
-package com.jeremylightsmith.relay
+package app.hamaca.hamaca
 
 import io.flutter.embedding.android.FlutterActivity
 

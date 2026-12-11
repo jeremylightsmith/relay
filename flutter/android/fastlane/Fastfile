@@ -1,5 +1,18 @@
 default_platform(:android)
 
+# Public app config baked into the release build via --dart-define (see
+# flutter/lib/config.dart): the Hamaca host and the *web* OAuth client id that
+# google_sign_in's serverClientId needs to sign in on Android. GOOGLE_IOS_CLIENT_ID
+# is deliberately absent — Android matches its OAuth client by package + SHA-1.
+# Unset names are skipped (RELAY_BASE_URL falls back to AppConfig's default);
+# bin/deploy_android.sh refuses to ship without GOOGLE_SERVER_CLIENT_ID.
+DART_DEFINES = %w[RELAY_BASE_URL GOOGLE_SERVER_CLIENT_ID]
+
+def dart_defines
+  DART_DEFINES.filter_map { |k| "--dart-define=#{k}=#{ENV[k]}" unless ENV[k].to_s.empty? }
+              .join(" ")
+end
+
 platform :android do
   desc "Build and upload to Play Store Internal Testing"
   lane :deploy do
@@ -13,7 +26,7 @@ platform :android do
     end
 
     UI.important("🔨 Building Flutter App Bundle (build #{build_number})...")
-    sh("cd ../.. && flutter build appbundle --release --build-number=#{build_number}")
+    sh("cd ../.. && flutter build appbundle --release --build-number=#{build_number} #{dart_defines}")
 
     UI.success("✅ App Bundle built.")
     upload_internal
@@ -23,7 +36,7 @@ platform :android do
   lane :build_bundle do
     sh("cd ../.. && flutter pub get")
     build_number = ENV["BUILD_NUMBER"] || "1"
-    sh("cd ../.. && flutter build appbundle --release --build-number=#{build_number}")
+    sh("cd ../.. && flutter build appbundle --release --build-number=#{build_number} #{dart_defines}")
     UI.success("✅ App Bundle built at: ../../build/app/outputs/bundle/release/app-release.aab")
   end
 

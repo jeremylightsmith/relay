@@ -29,7 +29,11 @@ constants at the top of `make_icons.py` (or replace `source/hamaca-icon.svg` and
 - `ios/`: `AppIcon-1024.png` (opaque master; Xcode's single-size app icon), plus the iOS 18
   `-dark` and `-tinted` variants.
 - `android/`: `mipmap-*/` with adaptive `ic_launcher_foreground` / `_background` / `_monochrome`
-  layers (108dp, mark inside the safe zone) and a legacy `ic_launcher.png`; `play-store-512.png`.
+  layers (108dp, mark inside the safe zone) and a legacy `ic_launcher.png`; `play-store-512.png`;
+  `splash-mark-android12.png` (960×960, the colour mark on transparency for the Android 12+ splash
+  circle, no icon background); `feature-graphic.png` (1024×500, the Google Play feature graphic:
+  og-image's lockup of the colour mark, **Hamaca** in ink and *Hammock Driven Development* in
+  violet on white, centred with ~88px clear at the sides).
 - `web/`: `favicon.svg`, `favicon-16/32/48.png`, `favicon.ico`, `apple-touch-icon.png` (180),
   `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, and `og-image.png` (1200×630 share card).
 - `brand/`: the mark alone on transparency, in color (for light backgrounds), white, and a solid

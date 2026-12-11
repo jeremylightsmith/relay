@@ -91,6 +91,18 @@ class AuthController extends Notifier<AuthState> {
   final GoogleSignIn _google = GoogleSignIn.instance;
   bool _googleInitialized = false;
 
+  /// The OAuth `clientId` google_sign_in gets on [platform]: the iOS client on
+  /// iOS, `null` everywhere else (RE485). Android's Credential Manager matches
+  /// the app's OAuth client by package name + signing SHA-1, never by an id we
+  /// pass — handing it the iOS client fails sign-in with a developer error. The
+  /// token's audience is set by `serverClientId` on every platform. Callers pass
+  /// `defaultTargetPlatform` (not `dart:io`'s `Platform`), so tests can name
+  /// the platform.
+  static String? googleClientIdFor(
+    TargetPlatform platform, {
+    String iosClientId = AppConfig.googleIosClientId,
+  }) => platform == TargetPlatform.iOS ? iosClientId : null;
+
   @override
   AuthState build() {
     // Notifier.build() is synchronous, so hand back `restoring` and let _restore()
@@ -160,7 +172,7 @@ class AuthController extends Notifier<AuthState> {
     try {
       if (!_googleInitialized) {
         await _google.initialize(
-          clientId: AppConfig.googleIosClientId,
+          clientId: googleClientIdFor(defaultTargetPlatform),
           serverClientId: AppConfig.googleServerClientId,
         );
         _googleInitialized = true;

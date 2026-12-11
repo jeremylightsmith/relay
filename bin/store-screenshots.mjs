@@ -1,14 +1,21 @@
 #!/usr/bin/env node
-// Hamaca App Store screenshots (RE479) — frames and captions the four raw simulator captures
-// into the store images, matching the card mockup "Store listing — … four framed captioned
-// shots": a caption above a neutral ink device frame on a soft brand tint, at 1320×2868.
+// Hamaca store screenshots (RE479, Android RE485) — frames and captions the four raw simulator
+// captures into the store images, matching the card mockup "Store listing — … four framed
+// captioned shots": a caption above a neutral ink device frame on a soft brand tint.
 //
-//   node bin/store-screenshots.mjs
+//   node bin/store-screenshots.mjs [ios|android]
 //
 // Reads  flutter/ios/fastlane/screenshots_raw/en-US/{01_needs_you,02_board,03_review,04_answer}.png
-// Writes flutter/ios/fastlane/screenshots/en-US/<same names>.png (what `deliver` uploads)
+// Writes, per target (no argument means ios; anything else exits 2 with a usage line):
+//   ios      1320×2868 → flutter/ios/fastlane/screenshots/en-US/<same names>.png (what `deliver` uploads)
+//   android  1080×1920 → flutter/android/fastlane/metadata/android/en-US/images/phoneScreenshots/
+//            <same names>.png (what `supply` uploads)
+// Both targets frame the same iPhone captures; the ink frame is a neutral bezel with no
+// hardware, so it reads as a phone on either store. On Android's squatter canvas the shot is
+// fitted by height and the tint shows at the sides.
 //
-// The mockup draws a 240px tile; every size here is that tile's value × 1320 / 240 = 5.5.
+// The mockup draws a 240px tile; every size here is that tile's value × target width / 240
+// (5.5 for ios, 4.5 for android).
 // Colours are the brand hexes from docs/brand/README.md: the tint is Blue or Violet mixed 14%
 // into White (the mockup's `.tile-human` / `.tile-ai`), the frame and caption are Ink.
 //
@@ -20,16 +27,32 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 
+const TARGETS = {
+  ios: { width: 1320, height: 2868, outDir: "flutter/ios/fastlane/screenshots/en-US" },
+  android: {
+    width: 1080,
+    height: 1920,
+    outDir: "flutter/android/fastlane/metadata/android/en-US/images/phoneScreenshots",
+  },
+};
+
+const args = process.argv.slice(2);
+const TARGET = args.length === 0 ? "ios" : args[0];
+if (args.length > 1 || !Object.hasOwn(TARGETS, TARGET)) {
+  console.error("usage: node bin/store-screenshots.mjs [ios|android]");
+  process.exit(2);
+}
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(resolve(__dirname, "../assets/package.json"));
 const { chromium } = require("playwright");
 
 const ROOT = resolve(__dirname, "..");
 const RAW_DIR = join(ROOT, "flutter/ios/fastlane/screenshots_raw/en-US");
-const OUT_DIR = join(ROOT, "flutter/ios/fastlane/screenshots/en-US");
+const OUT_DIR = join(ROOT, TARGETS[TARGET].outDir);
 
-const WIDTH = 1320;
-const HEIGHT = 2868;
+const WIDTH = TARGETS[TARGET].width;
+const HEIGHT = TARGETS[TARGET].height;
 const SCALE = WIDTH / 240;
 
 // docs/brand/README.md

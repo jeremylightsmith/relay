@@ -18,7 +18,8 @@ opaque app-icon 1024 "$E/ios/AppIcon-1024.png" "#FFFFFF"
 png app-icon-dark 1024 "$E/ios/AppIcon-1024-dark.png"
 opaque app-icon-tinted 1024 "$E/ios/AppIcon-1024-tinted.png" "#000000"
 
-# Android: adaptive layers per density (108dp), legacy launcher icons, Play Store.
+# Android: adaptive layers per density (108dp), legacy launcher icons, Play Store icon and
+# feature graphic.
 for d in mdpi:108:48 hdpi:162:72 xhdpi:216:96 xxhdpi:324:144 xxxhdpi:432:192; do
   IFS=: read -r name adaptive legacy <<<"$d"
   mkdir -p "$E/android/mipmap-$name"
@@ -28,6 +29,9 @@ for d in mdpi:108:48 hdpi:162:72 xhdpi:216:96 xxhdpi:324:144 xxxhdpi:432:192; do
   png favicon "$legacy" "$E/android/mipmap-$name/ic_launcher.png"
 done
 opaque app-icon 512 "$E/android/play-store-512.png" "#FFFFFF"
+png splash-mark-android12 960 "$E/android/splash-mark-android12.png"
+# Play feature graphic (1024x500): rendered at the SVG's own size, like og-image below.
+rsvg-convert "$S/feature-graphic.svg" -o "$E/android/feature-graphic.png"
 
 # Web: SVG favicon, PNG favicons (heavy-cord version), .ico, touch + PWA icons, share card.
 cp "$S/favicon.svg" "$E/web/favicon.svg"

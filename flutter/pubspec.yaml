@@ -82,7 +82,8 @@ dev_dependencies:
   flutter_native_splash: ^2.4.1
 
 # App icon: the Hamaca icon exports (docs/brand/exports/ios) — light, iOS 18
-# dark and iOS 18 tinted. iOS only; Android is RE485.
+# dark and iOS 18 tinted. Android launcher icons are the brand exports dropped
+# in by hand (RE485); `android: false` so this tool never overwrites them.
 flutter_launcher_icons:
   ios: true
   android: false
@@ -92,14 +93,22 @@ flutter_launcher_icons:
   remove_alpha_ios: true
 
 # Launch screen: the Hamaca colour mark alone, centred, on White (#FFFFFF) in
-# light and Ink (#1E252E) in dark — docs/brand/README.md.
+# light and Ink (#1E252E) in dark — docs/brand/README.md. The top-level keys
+# drive iOS and the pre-12 Android launch_background. Android 12+ draws the
+# mark in the system splash circle with no icon background (RE485), from the
+# 960px brand export docs/brand/exports/android/splash-mark-android12.png.
 flutter_native_splash:
   color: "#ffffff"
   image: "assets/branding/hamaca_mark.png"
   color_dark: "#1E252E"
   image_dark: "assets/branding/hamaca_mark.png"
+  android_12:
+    image: "assets/branding/splash_mark_android12.png"
+    color: "#ffffff"
+    image_dark: "assets/branding/splash_mark_android12.png"
+    color_dark: "#1E252E"
   ios: true
-  android: false
+  android: true
   web: false
 
 # For information on the generic Dart part of this file, see the

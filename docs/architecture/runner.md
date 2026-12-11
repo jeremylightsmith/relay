@@ -126,11 +126,16 @@ flowchart LR
   - `ios`: `bin/deploy_ios.sh {ref}`, which goes to TestFlight. When the card changed the App
     Store listing (`flutter/ios/fastlane/metadata` or `…/screenshots`), it then runs `fastlane ios
     upload_listing`, which uploads only metadata and screenshots and never submits for review.
-  - `android`: `bin/deploy_android.sh {ref}`, which goes to Google Play.
+  - `android`: `bin/deploy_android.sh {ref}`, which goes to Google Play's internal track. The
+    build needs `GOOGLE_SERVER_CLIENT_ID` (and optionally `RELAY_BASE_URL`), which the Android
+    Fastfile's one `DART_DEFINES` list passes to both `flutter build appbundle` lanes as
+    `--dart-define`s.
 
   `ios` and `android` skip with exit 0 when the card's commit didn't touch `flutter/`
   (`bin/card_touched_flutter.sh`, which looks on `origin/{target}`), and Android also skips
-  until its credentials exist (RLY-103).
+  until its five signing/Play credentials exist (RLY-103). Once they do, a missing
+  `GOOGLE_SERVER_CLIENT_ID` **fails loudly** (exit 1, so the node parks on `needs_input`) before
+  any secret file is written, instead of shipping a build that can't sign in (RE485).
 
   **Off `main`, nothing deploys.** A card whose target is not `main` still walks Deploy and
   reaches Review, but every node no-ops with exit 0 before reading a secret or calling a tool:

@@ -97,7 +97,15 @@ class _RelayAppState extends ConsumerState<RelayApp> {
 
     // Cold: the app was launched *by* a tap. Fire it at the router now, even if auth
     // is still restoring — the redirect holds it until there is somewhere to land.
-    final cold = await platform.initialNotification();
+    // Best-effort like the rest of push: a platform with no `relay/push` channel
+    // (Android until RE528) throws MissingPluginException here (RE485).
+    final Map<String, dynamic>? cold;
+    try {
+      cold = await platform.initialNotification();
+    } catch (e) {
+      debugPrint('[push] cold-start notification unavailable: $e');
+      return;
+    }
     if (cold != null) await pushTap.open(cold);
   }
 }

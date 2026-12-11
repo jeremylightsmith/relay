@@ -9,7 +9,10 @@
 # 1. Skips (exit 0) when the card's commit on main didn't touch flutter/.
 # 2. Skips (exit 0) while the Android credentials don't exist yet (RLY-103): any one unset or
 #    empty in the environment means "not yet".
-# 3. bin/flutter_validate.sh, then in flutter/android: `fastlane android next_build_number` and
+# 3. Fails loudly (exit 1, before any secret file is written) when GOOGLE_SERVER_CLIENT_ID is
+#    unset: a build without it can't sign in with Google (RE485). RELAY_BASE_URL is optional.
+#    Both reach the build as --dart-defines via the Fastfile's DART_DEFINES.
+# 4. bin/flutter_validate.sh, then in flutter/android: `fastlane android next_build_number` and
 #    `fastlane deploy` (build the App Bundle, upload to the internal track).
 #
 # The keystore, flutter/android/key.properties (read by app/build.gradle.kts, gitignored) and the
@@ -59,6 +62,11 @@ for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWO
     exit 0
   fi
 done
+
+# Not in the skip loop above: once the credentials exist, a missing sign-in config is a failure,
+# never a quiet skip — the build would ship but nobody could sign in.
+[ -n "${GOOGLE_SERVER_CLIENT_ID:-}" ] ||
+  fail "missing required variables: GOOGLE_SERVER_CLIENT_ID — export them in the runner's environment (e.g. .envrc.local), then restart it"
 
 key_properties="$PWD/flutter/android/key.properties" # absolute: the trap runs after the cd below
 keystore=""

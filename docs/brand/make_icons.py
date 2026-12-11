@@ -70,6 +70,20 @@ def og_image(m):
             '</g></svg>\n')
 
 
+def feature_graphic(m):
+    """1024x500 Google Play feature graphic: og-image's lockup, centred with clear edges (RE485
+    mockup §4). The 1024 mark canvas is drawn 348px (34%) square, then a ~51px (5%) gap, then the
+    name and line at og-image's 112/38 scaled to the 1024 width. x is chosen so the visible ink
+    (mark and text) is centred, ~88px clear of each side edge."""
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="500" viewBox="0 0 1024 500">'
+            f'<rect width="1024" height="500" fill="{WHITE}"/>'
+            f'<g transform="translate(68 76) scale(0.34)">{m}</g>'
+            '<g font-family="Avenir Next, Helvetica Neue, Arial, sans-serif">'
+            f'<text x="467" y="247" font-size="96" font-weight="700" letter-spacing="-2" fill="{INK}">Hamaca</text>'
+            f'<text x="472" y="316" font-size="32" font-weight="500" fill="{VIOLET}">Hammock Driven Development</text>'
+            '</g></svg>\n')
+
+
 def write(name, text):
     with open(os.path.join(OUT, name), "w") as fh:
         fh.write(text)
@@ -101,9 +115,13 @@ def main():
     write("android-foreground.svg", svg(full, scale=0.56))
     write("android-background.svg", svg("", bg=WHITE))
     write("android-monochrome.svg", svg(mark(WHITE, WHITE, WHITE, SEAM_W_SMALL, ROPE_W_SMALL), scale=0.56))
+    # Android 12+ splash, icon without background: it must fit a circle 2/3 of the canvas, and the
+    # adaptive-icon scale leaves the mark ~48% wide, i.e. ~72% of that circle (RE485 mockup).
+    write("splash-mark-android12.svg", svg(full, scale=0.56))
     # PWA maskable icon: the platform may crop to a circle of 80%, so pull the mark in.
     write("icon-maskable.svg", svg(full, bg=WHITE, scale=0.72))
     write("og-image.svg", og_image(full))
+    write("feature-graphic.svg", feature_graphic(full))
 
 
 if __name__ == "__main__":

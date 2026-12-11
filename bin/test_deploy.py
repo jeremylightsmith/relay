@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import unittest
 import unittest.mock
+import xml.etree.ElementTree as ET
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.join(REPO_ROOT, "bin")
@@ -533,6 +534,7 @@ FLY_FAIL = f"deploy_fly: missing required variables: FLY_API_TOKEN — {SECRETS_
 IOS_SKIP = "deploy_ios: no flutter/ changes for RE408 — skipping iOS"
 ANDROID_SKIP = "deploy_android: no flutter/ changes for RE408 — skipping Android"
 ANDROID_NO_CREDS = "deploy_android: Android credentials not configured — skipping Play deploy (RLY-103)"
+ANDROID_NO_GOOGLE = f"deploy_android: missing required variables: GOOGLE_SERVER_CLIENT_ID — {SECRETS_HINT}"
 
 PEM = "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"
 VALIDATION = [
@@ -614,6 +616,7 @@ ANDROID_VARS = {
     "ANDROID_KEY_PASSWORD": "keypw",
     "ANDROID_KEY_ALIAS": "upload",
     "PLAY_STORE_CONFIG_JSON_BASE64": base64.b64encode(b'{"type":"service_account"}').decode(),
+    "GOOGLE_SERVER_CLIENT_ID": "server-client",
 }
 
 
@@ -1146,6 +1149,31 @@ class DeployAndroidTest(DeployCase):
         self.assertFalse(os.path.exists(self.captured("playpath").strip()))
         self.assertEqual(os.listdir(self.scratch), [])
 
+    def test_a_missing_google_server_client_id_fails_loud_before_writing_secrets(self):
+        env = {k: v for k, v in ANDROID_VARS.items() if k != "GOOGLE_SERVER_CLIENT_ID"}
+        result = self.run_deploy(DEPLOY_ANDROID, ["--head"], env)
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout)
+        self.assertIn(ANDROID_NO_GOOGLE, result.stderr.splitlines())
+        self.assertEqual(self.commands(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.work, "flutter/android/key.properties")))
+        self.assertEqual(os.listdir(self.scratch), [])
+
+    def test_missing_credentials_still_skip_before_the_google_check(self):
+        self.ship_card(flutter=True)
+        env = {k: v for k, v in ANDROID_VARS.items() if k != "GOOGLE_SERVER_CLIENT_ID"}
+        result = self.run_android(**dict(env, ANDROID_KEYSTORE_BASE64=""))
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertIn(ANDROID_NO_CREDS, result.stdout.splitlines())
+        self.assertNotIn("GOOGLE_SERVER_CLIENT_ID", result.stderr)
+        self.assertEqual(self.commands(), [])
+
+    def test_relay_base_url_is_optional(self):
+        self.ship_card(flutter=True)
+        self.assertNotIn("RELAY_BASE_URL", ANDROID_VARS)
+        result = self.run_android(**dict(ANDROID_VARS, STUB_BUILD_NUMBER="17"))
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(self.commands()[-1], "fastlane deploy")
+
 
 class FlutterGateTest(DeployCase):
     """The RE Code flow's `flutter` gate: validate the Flutter app before merge, but only when the
@@ -1329,6 +1357,24 @@ class FastfileTest(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertNotIn("submit_for_review: true", text)
 
+    def test_android_fastfile_passes_one_dart_define_list_to_both_builds(self):
+        lines = self.read(ANDROID_FASTFILE).splitlines()
+        self.assertEqual(
+            [line.strip() for line in lines].count("DART_DEFINES = %w[RELAY_BASE_URL GOOGLE_SERVER_CLIENT_ID]"), 1
+        )
+        builds = [line for line in lines if "flutter build appbundle" in line]
+        self.assertEqual(len(builds), 2, builds)
+        for line in builds:
+            self.assertIn("#{dart_defines}", line)
+
+    def test_android_fastfile_uploads_the_bundle_without_the_listing_or_review(self):
+        text = self.read(ANDROID_FASTFILE)
+        lane = text.split("lane :upload_internal do", 1)[1].split("\n  end\n", 1)[0]
+        for needle in ("skip_upload_metadata: true", "skip_upload_images: true",
+                       "skip_upload_screenshots: true"):
+            self.assertIn(needle, lane)
+        self.assertNotIn("submit_for_review: true", text)
+
     @unittest.skipUnless(shutil.which("ruby"), "ruby not on PATH")
     def test_both_fastfiles_are_valid_ruby(self):
         for path in (IOS_FASTFILE, ANDROID_FASTFILE):
@@ -1365,6 +1411,240 @@ class StoreListingTest(unittest.TestCase):
         self.assertEqual(self.field("support_url.txt"), "https://hamaca.app")
         self.assertEqual(self.field("marketing_url.txt"), "https://hamaca.app")
         self.assertEqual(self.field("privacy_url.txt"), "https://hamaca.app/privacy")
+
+
+ANDROID_DIR = os.path.join(REPO_ROOT, "flutter", "android")
+ANDROID_RES = os.path.join(ANDROID_DIR, "app", "src", "main", "res")
+BRAND_ANDROID = os.path.join(REPO_ROOT, "docs", "brand", "exports", "android")
+ANDROID_PACKAGE = "app.hamaca.hamaca"
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+
+
+def png_size(path):
+    """(width, height) of a PNG, read from its IHDR chunk: bytes 16-24, two big-endian u32s.
+    Stdlib only — CI's test environment has no Pillow."""
+    with open(path, "rb") as f:
+        header = f.read(24)
+    return int.from_bytes(header[16:20], "big"), int.from_bytes(header[20:24], "big")
+
+
+class AndroidAppTest(unittest.TestCase):
+    """RE485: the Android app ships as `app.hamaca.hamaca` with the brand adaptive and monochrome
+    launcher icons (the docs/brand exports, byte for byte) and the mark-only splash."""
+
+    DENSITIES = ("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi")
+    LAUNCHER_FILES = ("ic_launcher.png", "ic_launcher_foreground.png",
+                      "ic_launcher_background.png", "ic_launcher_monochrome.png")
+    SKIPPED_DIRS = {"build", ".gradle", ".dart_tool"}
+
+    def read(self, *parts):
+        with open(os.path.join(*parts), encoding="utf-8") as f:
+            return f.read()
+
+    def read_bytes(self, *parts):
+        with open(os.path.join(*parts), "rb") as f:
+            return f.read()
+
+    def block(self, text, key):
+        """The text of a column-0 YAML key's block, up to the next column-0 key."""
+        match = re.search(rf"^{re.escape(key)}:\n(.*?)(?=^\S|\Z)", text, re.M | re.S)
+        self.assertIsNotNone(match, key)
+        return match.group(1)
+
+    def style_items(self, folder):
+        text = self.read(ANDROID_RES, folder, "styles.xml")
+        return {name: value.strip()
+                for name, value in re.findall(r'<item name="([^"]+)">([^<]*)</item>', text)}
+
+    def test_no_trace_of_the_old_relay_package_id(self):
+        offenders = []
+        for root, dirs, files in os.walk(ANDROID_DIR):
+            dirs[:] = [d for d in dirs if d not in self.SKIPPED_DIRS]
+            for name in files:
+                path = os.path.join(root, name)
+                with open(path, encoding="utf-8", errors="ignore") as f:
+                    text = f.read()
+                if "com.jeremylightsmith.relay" in text or "com/jeremylightsmith/relay" in text:
+                    offenders.append(os.path.relpath(path, REPO_ROOT))
+        self.assertEqual(offenders, [])
+        self.assertFalse(os.path.exists(os.path.join(ANDROID_DIR, "app", "src", "main", "kotlin", "com")))
+
+    def test_gradle_namespace_and_application_id(self):
+        text = self.read(ANDROID_DIR, "app", "build.gradle.kts")
+        self.assertIn(f'namespace = "{ANDROID_PACKAGE}"', text)
+        self.assertIn(f'applicationId = "{ANDROID_PACKAGE}"', text)
+
+    def test_main_activity_lives_in_the_package(self):
+        text = self.read(ANDROID_DIR, "app", "src", "main", "kotlin", "app", "hamaca", "hamaca",
+                         "MainActivity.kt")
+        self.assertEqual(text.splitlines()[0], f"package {ANDROID_PACKAGE}")
+        self.assertIn("class MainActivity : FlutterActivity()", text)
+
+    def test_fastlane_appfile_package_name(self):
+        self.assertIn(f'package_name("{ANDROID_PACKAGE}")',
+                      self.read(ANDROID_DIR, "fastlane", "Appfile"))
+
+    def test_manifest_label_and_icon(self):
+        text = self.read(ANDROID_DIR, "app", "src", "main", "AndroidManifest.xml")
+        self.assertIn('android:label="Hamaca"', text)
+        self.assertIn('android:icon="@mipmap/ic_launcher"', text)
+
+    def test_adaptive_icon_uses_the_three_brand_layers(self):
+        root = ET.parse(os.path.join(ANDROID_RES, "mipmap-anydpi-v26", "ic_launcher.xml")).getroot()
+        self.assertEqual(root.tag, "adaptive-icon")
+        layers = {child.tag: child.get(ANDROID_NS + "drawable") for child in root}
+        self.assertEqual(layers, {"background": "@mipmap/ic_launcher_background",
+                                  "foreground": "@mipmap/ic_launcher_foreground",
+                                  "monochrome": "@mipmap/ic_launcher_monochrome"})
+
+    def test_launcher_pngs_are_the_brand_exports_byte_for_byte(self):
+        for density in self.DENSITIES:
+            for name in self.LAUNCHER_FILES:
+                with self.subTest(density=density, file=name):
+                    self.assertTrue(
+                        self.read_bytes(ANDROID_RES, f"mipmap-{density}", name)
+                        == self.read_bytes(BRAND_ANDROID, f"mipmap-{density}", name),
+                        "differs from docs/brand/exports/android")
+
+    def assert_android12_splash(self, folder, background):
+        items = self.style_items(folder)
+        self.assertEqual(items.get("android:windowSplashScreenBackground", "").lower(),
+                         background.lower())
+        self.assertIn("android:windowSplashScreenAnimatedIcon", items)
+        self.assertNotIn("android:windowSplashScreenIconBackgroundColor",
+                         self.read(ANDROID_RES, folder, "styles.xml"))
+
+    def test_android12_light_splash_is_the_mark_alone_on_white(self):
+        self.assert_android12_splash("values-v31", "#FFFFFF")
+
+    def test_android12_dark_splash_is_the_mark_alone_on_ink(self):
+        self.assert_android12_splash("values-night-v31", "#1E252E")
+
+    def test_pubspec_generates_the_android_splash_but_not_the_android_icons(self):
+        text = self.read(REPO_ROOT, "flutter", "pubspec.yaml")
+        splash = self.block(text, "flutter_native_splash")
+        self.assertIn("android: true", splash)
+        android12 = re.search(r"^(\s+)android_12:\n((?:\1\s+.*\n)+)", splash, re.M)
+        self.assertIsNotNone(android12, splash)
+        sub = android12.group(2)
+        mark = "assets/branding/splash_mark_android12.png"
+        self.assertRegex(sub, rf'\bimage: "?{re.escape(mark)}"?')
+        self.assertRegex(sub, rf'\bimage_dark: "?{re.escape(mark)}"?')
+        self.assertIn('color: "#ffffff"', sub)
+        self.assertIn('color_dark: "#1E252E"', sub)
+        self.assertNotIn("icon_background_color", splash)
+
+        icons = self.block(text, "flutter_launcher_icons")
+        for line in ("ios: true", "android: false",
+                     'image_path_ios: "assets/branding/app_icon_1024.png"',
+                     'image_path_ios_dark_transparent: "assets/branding/app_icon_1024_dark.png"',
+                     'image_path_ios_tinted_grayscale: "assets/branding/app_icon_1024_tinted.png"'):
+            self.assertIn(line, icons)
+
+    def test_android12_splash_mark_is_the_960_brand_export(self):
+        export = os.path.join(BRAND_ANDROID, "splash-mark-android12.png")
+        asset = os.path.join(REPO_ROOT, "flutter", "assets", "branding", "splash_mark_android12.png")
+        self.assertEqual(png_size(export), (960, 960))
+        self.assertEqual(png_size(asset), (960, 960))
+        self.assertEqual(self.read_bytes(export), self.read_bytes(asset))
+
+    def test_png_size_reads_the_ihdr_header(self):
+        header = (b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4, "big") + b"IHDR"
+                  + (7).to_bytes(4, "big") + (3).to_bytes(4, "big"))
+        self.assertEqual(len(header), 24)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "tiny.png")
+            with open(path, "wb") as f:
+                f.write(header)
+            self.assertEqual(png_size(path), (7, 3))
+
+
+PLAY_LISTING_DIR = os.path.join(ANDROID_DIR, "fastlane", "metadata", "android", "en-US")
+STORE_SCREENSHOTS = os.path.join(BIN, "store-screenshots.mjs")
+IOS_SCREENSHOTS = os.path.join(REPO_ROOT, "flutter", "ios", "fastlane", "screenshots", "en-US")
+PLAY_SCREENSHOTS = os.path.join(PLAY_LISTING_DIR, "images", "phoneScreenshots")
+SCREENSHOT_NAMES = ["01_needs_you.png", "02_board.png", "03_review.png", "04_answer.png"]
+FEATURE_GRAPHIC_SVG = os.path.join(REPO_ROOT, "docs", "brand", "svg", "feature-graphic.svg")
+
+
+class PlayListingTest(unittest.TestCase):
+    """RE485: the committed Play listing (fastlane `supply` metadata) is the Hamaca listing: its
+    text fits Play's field limits, the icon and feature graphic are the brand exports byte for
+    byte, and the four framed screenshots are 1080x1920 — with the iOS set left untouched."""
+
+    # Google Play's character limits per listing field.
+    PLAY_LIMITS = {"title.txt": 30, "short_description.txt": 80, "full_description.txt": 4000}
+
+    def field(self, name):
+        with open(os.path.join(PLAY_LISTING_DIR, name), encoding="utf-8") as f:
+            return f.read().strip()
+
+    def read_bytes(self, *parts):
+        with open(os.path.join(*parts), "rb") as f:
+            return f.read()
+
+    def test_title_and_short_description(self):
+        self.assertEqual(self.field("title.txt"), "Hamaca")
+        self.assertEqual(self.field("short_description.txt"), "Hammock Driven Development")
+
+    def test_full_description_is_the_app_store_description_byte_for_byte(self):
+        play = self.read_bytes(PLAY_LISTING_DIR, "full_description.txt")
+        self.assertEqual(play, self.read_bytes(LISTING_DIR, "description.txt"))
+        text = play.decode("utf-8")
+        self.assertTrue(text.strip())
+        self.assertLessEqual(len(text), 4000)
+
+    def test_fields_are_filled_and_within_the_play_limits(self):
+        for name, limit in self.PLAY_LIMITS.items():
+            with self.subTest(field=name):
+                value = self.field(name)
+                self.assertTrue(value, name)
+                self.assertLessEqual(len(value), limit, name)
+
+    def test_icon_is_the_512_play_store_brand_export(self):
+        icon = os.path.join(PLAY_LISTING_DIR, "images", "icon.png")
+        self.assertEqual(png_size(icon), (512, 512))
+        self.assertEqual(self.read_bytes(icon), self.read_bytes(BRAND_ANDROID, "play-store-512.png"))
+
+    def test_feature_graphic_is_the_1024x500_brand_export(self):
+        listing = os.path.join(PLAY_LISTING_DIR, "images", "featureGraphic.png")
+        export = os.path.join(BRAND_ANDROID, "feature-graphic.png")
+        self.assertEqual(png_size(listing), (1024, 500))
+        self.assertEqual(png_size(export), (1024, 500))
+        self.assertEqual(self.read_bytes(listing), self.read_bytes(export))
+
+    def test_feature_graphic_svg_is_the_brand_lockup(self):
+        with open(FEATURE_GRAPHIC_SVG, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('width="1024" height="500"', text)
+        self.assertRegex(text, r'<rect width="1024" height="500" fill="#FFFFFF"/>')
+        self.assertRegex(text, r'<text [^>]*fill="#1E252E"[^>]*>Hamaca</text>')
+        self.assertRegex(text, r'<text [^>]*fill="#6339D0"[^>]*>Hammock Driven Development</text>')
+
+    def assert_screenshot_set(self, folder, size):
+        self.assertEqual(sorted(os.listdir(folder)), SCREENSHOT_NAMES)
+        for name in SCREENSHOT_NAMES:
+            with self.subTest(screenshot=name):
+                self.assertEqual(png_size(os.path.join(folder, name)), size)
+
+    def test_play_screenshots_are_the_four_shots_at_1080x1920(self):
+        self.assert_screenshot_set(PLAY_SCREENSHOTS, (1080, 1920))
+
+    def test_ios_screenshots_are_unchanged_at_1320x2868(self):
+        self.assert_screenshot_set(IOS_SCREENSHOTS, (1320, 2868))
+
+    @unittest.skipUnless(shutil.which("node"), "node is not on PATH")
+    def test_store_screenshots_rejects_an_unknown_target_without_writing(self):
+        shots = [os.path.join(folder, name)
+                 for folder in (IOS_SCREENSHOTS, PLAY_SCREENSHOTS)
+                 for name in SCREENSHOT_NAMES]
+        before = {path: os.stat(path).st_mtime_ns for path in shots if os.path.exists(path)}
+        result = subprocess.run(["node", STORE_SCREENSHOTS, "watchos"], cwd=REPO_ROOT,
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("usage: node bin/store-screenshots.mjs [ios|android]", result.stderr)
+        after = {path: os.stat(path).st_mtime_ns for path in shots if os.path.exists(path)}
+        self.assertEqual(after, before)
 
 
 if __name__ == "__main__":

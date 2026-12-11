@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -48,9 +49,11 @@ pumpLaunch(
   WidgetTester tester, {
   required InMemoryBoardPrefs prefs,
   Map<String, dynamic>? coldNotification,
+  Object? initialError,
 }) async {
   final auth = ScriptedAuthController();
-  final platform = FakePushPlatform()..initial = coldNotification;
+  final platform = FakePushPlatform(initialError: initialError)
+    ..initial = coldNotification;
   // The card screen's summary fetch (RLY-98): any 404 degrades to "no chip".
   final dio = Dio(
     BaseOptions(
@@ -164,6 +167,26 @@ void main() {
     expect(container.read(currentBoardProvider).slug, 'mkt');
     expect(find.byKey(const Key('board_switched_toast')), findsNothing);
   });
+
+  testWidgets(
+    'a platform without the push channel still signs in and lands quietly',
+    (tester) async {
+      final (auth, _, _) = await pumpLaunch(
+        tester,
+        prefs: InMemoryBoardPrefs('mkt'),
+        initialError: MissingPluginException(
+          'No implementation found for method initialNotification on channel '
+          'relay/push',
+        ),
+      );
+      auth.resolve(_signedIn);
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.byType(NavigationBar), findsOneWidget);
+      expect(find.byKey(const Key('needs_you_header')), findsOneWidget);
+    },
+  );
 
   testWidgets('a cold-start push for another board lands on its card', (
     tester,

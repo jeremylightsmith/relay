@@ -8,6 +8,7 @@ class FakePushPlatform implements PushPlatform {
     this.authorizedToken,
     this.status = PushAuthorizationStatus.notDetermined,
     this.statusError,
+    this.initialError,
   });
 
   /// What `requestPermissionAndToken()` resolves to — the AUTH-03 "Allow" path.
@@ -22,6 +23,11 @@ class FakePushPlatform implements PushPlatform {
   /// When set, `authorizationStatus()` throws this instead of returning — the
   /// "status unavailable" row of RLY-84's gating matrix.
   final Object? statusError;
+
+  /// When set, `initialNotification()` throws this instead of returning — a
+  /// platform with no `relay/push` channel (Android until RE528) throws
+  /// `MissingPluginException` there.
+  final Object? initialError;
 
   int requestCount = 0;
   int statusCount = 0;
@@ -51,7 +57,10 @@ class FakePushPlatform implements PushPlatform {
   }
 
   @override
-  Future<Map<String, dynamic>?> initialNotification() async => initial;
+  Future<Map<String, dynamic>?> initialNotification() async {
+    if (initialError != null) throw initialError!;
+    return initial;
+  }
 
   @override
   void onNotificationTap(void Function(Map<String, dynamic>) handler) {
