@@ -445,12 +445,12 @@ defmodule Hamaca.ConnectionsTest do
   end
 
   describe "revoke_grant/2 + list_grants/1" do
-    # Scenario 16
-    test "revoking kills the access token, the refresh token and the listing" do
+    # Scenario 16; RE529 task 4, scenario 1
+    test "revoking makes the access token :revoked, kills the refresh token and the listing" do
       %{user: user, client: client, grant: grant, tokens: tokens} = connect!()
 
       assert :ok = Connections.revoke_grant(user, grant.id)
-      assert :error = Connections.authenticate_access_token(tokens.access_token)
+      assert {:error, :revoked} = Connections.authenticate_access_token(tokens.access_token)
 
       assert {:error, :invalid_grant} =
                Connections.refresh(%{"refresh_token" => tokens.refresh_token, "client_id" => client.client_id})
@@ -490,9 +490,11 @@ defmodule Hamaca.ConnectionsTest do
       assert only.id == live.id
     end
 
-    # RE521 task 3, scenario 8
-    test "revoking deletes the grant's tokens but keeps the user's cards and comments" do
-      %{user: a, grant: grant} = connect!()
+    # RE521 task 3, scenario 8; RE529 task 4, scenario 2
+    test "revoking deletes the grant's refresh tokens and codes, keeps its access token and the user's cards and comments" do
+      %{user: a, client: client, grant: grant} = connect!()
+      # A pending (unexchanged) code on the same grant.
+      authorize!(a, client)
       card = insert(:card)
       comment = insert(:comment, card: card, user: a)
 
@@ -500,7 +502,35 @@ defmodule Hamaca.ConnectionsTest do
 
       assert Repo.get(Schemas.Card, card.id)
       assert Repo.get(Schemas.Comment, comment.id)
-      assert Repo.aggregate(from(t in OAuthToken, where: t.grant_id == ^grant.id), :count) == 0
+      kinds = Repo.all(from(t in OAuthToken, where: t.grant_id == ^grant.id, select: t.kind))
+      assert kinds == [:access]
+      assert Repo.aggregate(from(c in OAuthCode, where: c.grant_id == ^grant.id), :count) == 0
+    end
+
+    # RE529 task 4, scenario 3
+    test "an expired token of a revoked grant, and an unknown token, are plain :error" do
+      %{user: user, grant: grant, tokens: tokens} = connect!()
+      :ok = Connections.revoke_grant(user, grant.id)
+      past = DateTime.utc_now() |> DateTime.add(-1, :second) |> DateTime.truncate(:second)
+      Repo.update_all(from(t in OAuthToken, where: t.grant_id == ^grant.id), set: [expires_at: past])
+
+      assert :error = Connections.authenticate_access_token(tokens.access_token)
+
+      unknown = "relaym_aaaaaaaaaaaa_" <> String.duplicate("0f", 32)
+      assert :error = Connections.authenticate_access_token(unknown)
+    end
+
+    # RE529 task 4, scenario 4
+    test "reconnecting a revoked grant never revives its old access token" do
+      %{user: user, client: client, grant: grant, tokens: %{access_token: t_old}} = connect!()
+      :ok = Connections.revoke_grant(user, grant.id)
+
+      {:ok, %{access_token: t_new}} = Connections.exchange_code(authorize!(user, client))
+
+      assert :error = Connections.authenticate_access_token(t_old)
+      assert {:ok, %User{id: user_id}, %OAuthGrant{id: grant_id}} = Connections.authenticate_access_token(t_new)
+      assert user_id == user.id
+      assert grant_id == grant.id
     end
   end
 
@@ -512,21 +542,52 @@ defmodule Hamaca.ConnectionsTest do
       assert hd(Connections.capabilities(0).can).title == "Read your boards"
     end
 
-    # RE520 scenario 15
-    test "read, add cards and comment, the fixed cannot line, and the recorded-as-you line" do
-      %{can: can, cannot: cannot, recorded: recorded} = Connections.capabilities(7)
+    # RE520 scenario 15; RE529 task 4, scenario 5
+    test "read, add cards, comment, approve/reject, answer and move, and the recorded-as-you line" do
+      caps = Connections.capabilities(7)
+      %{can: can, recorded: recorded} = caps
 
-      assert Enum.map(can, & &1.key) == [:read, :add_cards, :comment]
-      assert Enum.map(can, & &1.title) == ["Read all 7 of your boards", "Add cards", "Comment on cards"]
+      assert Enum.sort(Map.keys(caps)) == [:can, :recorded]
+      assert Enum.map(can, & &1.key) == [:read, :add_cards, :comment, :approve_reject, :answer, :move]
+
+      assert Enum.map(can, & &1.title) == [
+               "Read all 7 of your boards",
+               "Add cards",
+               "Comment on cards",
+               "Approve or reject cards",
+               "Answer a card's questions",
+               "Move cards between stages"
+             ]
 
       assert Enum.map(can, & &1.detail) == [
                ": cards, comments and who has the baton. Boards you join later are included too.",
                " after asking you which board and stage",
-               ""
+               "",
+               " that are waiting on your review. Claude shows you the card and asks before it rejects.",
+               " and hand the baton back to the agent",
+               ", after asking you. Never while an agent is working the card."
              ]
 
-      assert cannot == "Claude can't approve, reject, answer questions or move cards. Those stay with you in Hamaca."
-      assert recorded == "Everything Claude does is recorded as you, marked \"via Claude\"."
+      assert recorded == ~s(Everything Claude does is recorded as you, marked "via Claude".)
+    end
+
+    # RE529 — the Connections page (card mockup 02) words the three new abilities its own way;
+    # every other bullet and the recorded line are the consent screen's.
+    test "the :connections surface words approve/reject, answer and move per the Connections mockup" do
+      consent = Connections.capabilities(7)
+      connections = Connections.capabilities(7, :connections)
+
+      assert Connections.capabilities(7, :consent) == consent
+      assert Enum.map(connections.can, & &1.key) == Enum.map(consent.can, & &1.key)
+      assert Enum.take(connections.can, 3) == Enum.take(consent.can, 3)
+      assert connections.recorded == consent.recorded
+
+      assert connections.can |> Enum.drop(3) |> Enum.map(&{&1.title, &1.detail}) == [
+               {"Approve or reject",
+                " cards waiting on your review. Claude asks before it rejects, and a rejection needs a note"},
+               {"Answer a card's questions", ". All the answers go in one reply, so the baton goes back once"},
+               {"Move cards", " to another stage, after asking you. Never while an agent is working the card"}
+             ]
     end
   end
 

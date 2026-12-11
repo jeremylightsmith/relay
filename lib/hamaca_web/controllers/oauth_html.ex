@@ -1,9 +1,9 @@
 defmodule HamacaWeb.OAuthHTML do
   @moduledoc """
   The OAuth consent screen and its error page (`HamacaWeb.OAuthController`, RE519). The
-  consent bullets come from `Hamaca.Connections.capabilities/1` and are never typed here: they
+  consent bullets come from `Hamaca.Connections.capabilities/2` and are never typed here: they
   render through the shared `HamacaWeb.ConnectionComponents.claude_capabilities/1` (RE521),
-  which also provides the `client_label/1` and `cannot_parts/1` helpers the templates call.
+  which also provides the `client_label/1` helper the templates call.
   """
   use HamacaWeb, :html
 

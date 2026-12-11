@@ -6389,7 +6389,7 @@ defmodule HamacaWeb.CoreComponentsTest do
   end
 
   describe "note_origin_tag/1 (RE428)" do
-    @origin_tag_classes "rounded bg-base-200 px-1.5 py-px font-mono text-[9.5px] font-semibold tracking-[0.04em] text-base-content/60"
+    @origin_tag_classes "shrink-0 whitespace-nowrap rounded bg-base-200 px-1.5 py-px font-mono text-[9.5px] font-semibold tracking-[0.04em] text-base-content/60"
 
     defp origin_doc(attrs) do
       (&CoreComponents.note_origin_tag/1) |> render_component(Map.merge(%{id: "t"}, attrs)) |> LazyHTML.from_fragment()
@@ -6416,7 +6416,8 @@ defmodule HamacaWeb.CoreComponentsTest do
   end
 
   describe "note_via_tag/1 (RE520)" do
-    @via_tag_classes "rounded bg-base-200 px-1.5 py-px font-mono text-[9.5px] font-semibold tracking-[0.04em] text-base-content/60"
+    # RE529 task 4, scenario 11 — the shared tag never wraps (shrink-0 whitespace-nowrap).
+    @via_tag_classes "shrink-0 whitespace-nowrap rounded bg-base-200 px-1.5 py-px font-mono text-[9.5px] font-semibold tracking-[0.04em] text-base-content/60"
 
     defp via_doc(attrs) do
       (&CoreComponents.note_via_tag/1) |> render_component(Map.merge(%{id: "t"}, attrs)) |> LazyHTML.from_fragment()
@@ -6432,12 +6433,30 @@ defmodule HamacaWeb.CoreComponentsTest do
       assert classes(doc, "span#t") == classes(origin_doc(%{origin: :rejection}), "span#t")
     end
 
+    # RE529 task 4, scenario 11
+    test "surface: :base_100 (inside the move pill) swaps only the background" do
+      doc = via_doc(%{via: :claude, surface: :base_100})
+
+      expected = String.replace(@via_tag_classes, "bg-base-200", "bg-base-100")
+      assert expected != @via_tag_classes
+      assert doc |> LazyHTML.query("span#t") |> LazyHTML.text() |> String.trim() == "VIA CLAUDE"
+      assert Enum.sort(String.split(classes(doc, "span#t"))) == Enum.sort(String.split(expected))
+
+      assert Enum.sort(String.split(classes(via_doc(%{via: :claude, surface: :base_200}), "span#t"))) ==
+               Enum.sort(String.split(@via_tag_classes))
+    end
+
     test "a direct entry (via nil) renders nothing" do
       assert (&CoreComponents.note_via_tag/1) |> render_component(id: "t", via: nil) |> String.trim() == ""
+
+      assert (&CoreComponents.note_via_tag/1) |> render_component(id: "t", via: nil, surface: :base_100) |> String.trim() ==
+               ""
     end
 
     test "the tag is never violet and carries no color literal" do
-      class = classes(via_doc(%{via: :claude}), "span#t")
+      class =
+        classes(via_doc(%{via: :claude}), "span#t") <>
+          " " <> classes(via_doc(%{via: :claude, surface: :base_100}), "span#t")
 
       for banned <- ["secondary", "violet", "oklch", "#", "text-white"] do
         refute class =~ banned, "note_via_tag class #{inspect(class)} contains #{inspect(banned)}"

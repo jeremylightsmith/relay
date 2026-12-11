@@ -1,7 +1,8 @@
 defmodule HamacaWeb.Mcp.Tools.NeedsMe do
   @moduledoc """
   `needs_me` (RE519): `Hamaca.Cards.needs_you_feed/1` grouped by board — the board waiting
-  longest first, and the longest-waiting card first inside each board.
+  longest first, and the longest-waiting card first inside each board. Each row ends with the
+  card's `Version:` token (RE529), the `seen` a write tool checks.
   """
 
   @behaviour HamacaWeb.Mcp.Tool
@@ -42,6 +43,10 @@ defmodule HamacaWeb.Mcp.Tools.NeedsMe do
   end
 
   defp group([%{card: %{board: board}} | _] = rows, now) do
-    Enum.join(["**#{Format.board_label(board)}**" | Enum.map(rows, &("- " <> Format.waiting_row(board, &1, now)))], "\n")
+    Enum.join(["**#{Format.board_label(board)}**" | Enum.map(rows, &row(board, &1, now))], "\n")
   end
+
+  # RE529 — the Version suffix lives here, not in Format.waiting_row/3: board_status shares that
+  # helper and its rows carry no version.
+  defp row(board, row, now), do: "- #{Format.waiting_row(board, row, now)} · Version: #{Cards.version(row.card)}"
 end

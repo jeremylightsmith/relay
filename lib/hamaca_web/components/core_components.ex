@@ -2728,7 +2728,17 @@ defmodule HamacaWeb.CoreComponents do
 
   # The grey mono micro-tag a timeline entry wears after its `<time>` / phrase — shared by
   # `note_origin_tag/1` (RE428) and `note_via_tag/1` (RE520) so the two can never drift apart.
-  @timeline_tag_class "rounded bg-base-200 px-1.5 py-px font-mono text-[9.5px] font-semibold tracking-[0.04em] text-base-content/60"
+  # Built from a list so `note_via_tag/1`'s `surface` swaps only the background; it never wraps
+  # or shrinks (RE529 — it sits inside the flex-wrapping move pill).
+  @timeline_tag_surfaces %{base_200: "bg-base-200", base_100: "bg-base-100"}
+
+  defp timeline_tag_class(surface) do
+    [
+      "shrink-0 whitespace-nowrap rounded",
+      Map.fetch!(@timeline_tag_surfaces, surface),
+      "px-1.5 py-px font-mono text-[9.5px] font-semibold tracking-[0.04em] text-base-content/60"
+    ]
+  end
 
   @doc """
   An image note's origin tag (RE428), in the Notes row after the `<time>`: `FROM ANSWER · Q<n>` for
@@ -2740,7 +2750,7 @@ defmodule HamacaWeb.CoreComponents do
   attr :question, :integer, default: nil, doc: "the 1-based question number of an `:answer` origin"
 
   def note_origin_tag(assigns) do
-    assigns = assign(assigns, :class, @timeline_tag_class)
+    assigns = assign(assigns, :class, timeline_tag_class(:base_200))
 
     ~H"""
     <span :if={@origin} id={@id} class={@class}>
@@ -2756,14 +2766,21 @@ defmodule HamacaWeb.CoreComponents do
   The channel tag (RE520) on a note or activity entry a user made through a connected client:
   `VIA CLAUDE` for `via: :claude`, in the same grey as `note_origin_tag/1` — never violet, because
   the human still holds the baton (the avatar and author stay theirs). A direct action (`via` nil)
-  renders nothing. Notes put it after the `<time>`; Activity rows after the phrase.
+  renders nothing. Notes put it after the `<time>`; Activity rows after the phrase; the grey
+  `moved` pill (RE529) after its `from → to`, on `surface: :base_100` so it reads as a white chip
+  against the pill.
   """
   attr :id, :string, required: true
   # Fully qualified on purpose: `Activity` in this module is `Schemas.Activity`.
   attr :via, :atom, values: [nil | Activity.vias()], default: nil
 
+  attr :surface, :atom,
+    values: Map.keys(@timeline_tag_surfaces),
+    default: :base_200,
+    doc: "the tag's background: `:base_200` on a row, `:base_100` inside the grey move pill"
+
   def note_via_tag(assigns) do
-    assigns = assign(assigns, :class, @timeline_tag_class)
+    assigns = assign(assigns, :class, timeline_tag_class(assigns.surface))
 
     ~H"""
     <span :if={@via} id={@id} title="Posted by Claude on your behalf" class={@class}>
@@ -6555,7 +6572,10 @@ defmodule HamacaWeb.CoreComponents do
                                 />
                                 <.note_via_tag id={"#{dom_id}-via"} via={comment.via} />
                                 <span
-                                  :if={comment.kind in [:question, :changes_requested]}
+                                  :if={
+                                    comment.kind == :question or
+                                      (comment.kind == :changes_requested and is_nil(comment.origin))
+                                  }
                                   class="font-mono"
                                   style={"font-size:9.5px;font-weight:600;letter-spacing:0.04em;color:#{comment_tag_color(comment.kind)};background:color-mix(in oklab, var(--color-warning) 15%, var(--color-base-100));padding:1px 6px;border-radius:4px;"}
                                 >
@@ -6916,7 +6936,7 @@ defmodule HamacaWeb.CoreComponents do
                     >
                       <%= if Hamaca.Activity.kind(entry) == :move do %>
                         <span
-                          class="activity-move-chip inline-flex items-center gap-2"
+                          class="activity-move-chip inline-flex flex-wrap items-center gap-2"
                           style="background:var(--color-field-hover);border:1px solid var(--color-field-border);border-radius:20px;padding:4px 12px;font-size:11.5px;font-family:var(--font-mono);color:color-mix(in oklab, var(--color-base-content) 70%, transparent);"
                         >
                           moved
@@ -6926,6 +6946,7 @@ defmodule HamacaWeb.CoreComponents do
                           >
                             {entry.meta["from_stage"]} → {entry.meta["to_stage"]}
                           </span>
+                          <.note_via_tag id={"#{dom_id}-via"} via={entry.via} surface={:base_100} />
                           · {relative_time(entry.inserted_at)}
                         </span>
                       <% else %>

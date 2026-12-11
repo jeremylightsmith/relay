@@ -44,6 +44,10 @@ defmodule Schemas.Activity do
   `:claude` when written through the MCP server, nil for a direct action. It rides on the
   actor (`{:user, user_id, via: :claude}`) and is set programmatically by `Hamaca.Activity`,
   never cast. `vias/0` is the one definition of the closed set — `Schemas.Comment` reuses it.
+
+  RE529 — `decision_types/0` is the one list of activity types that change a card's version
+  token (`Hamaca.Cards.version/1`): a move, a status change, a new question, an approve, a reject
+  or an answer. Comments and the `:action` / `:failure` runner chatter deliberately do not.
   """
 
   use Ecto.Schema
@@ -56,6 +60,8 @@ defmodule Schemas.Activity do
   @type via :: :claude
 
   @vias [:claude]
+
+  @decision_types [:moved, :status_changed, :needs_input, :approved, :rejected, :input_answered]
 
   @types [
     :created,
@@ -101,6 +107,15 @@ defmodule Schemas.Activity do
   """
   @spec vias() :: [via()]
   def vias, do: @vias
+
+  @doc """
+  The activity types that change a card's version token (RE529, `Hamaca.Cards.version/1`): the
+  decisions that alter where a card is or what it is waiting on. `:commented`, `:action` and
+  `:failure` are deliberately absent, so a comment or agent chatter never makes Claude's view of
+  a card stale. Not `Hamaca.Activity.kind/1`'s `:decision` guard — that is timeline styling.
+  """
+  @spec decision_types() :: [atom()]
+  def decision_types, do: @decision_types
 
   @doc "Validates a programmatically-built activity entry."
   def changeset(activity) do

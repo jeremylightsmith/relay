@@ -50,12 +50,30 @@ Hamaca hosts **one remote MCP server** at `/mcp`. It is the same for every Claud
   ambiguous board name is asked about first. There is no per-board or per-permission choice. The
   consent screen renders what a connection can and can't do — and that everything it does is
   recorded as the person, marked "via Claude" — from `Connections.capabilities/1`, the one
-  definition. A connection can never approve, reject, answer or move a card: no such tool
-  exists. Those decisions stay with the person in Hamaca.
+  definition.
+  - A connection can also **approve, reject, answer and move** cards (RE529), under the same
+    rules as the app — the tools call the domain functions `/api/all` calls (`Cards.approve/2`,
+    `Cards.reject/3`, `Cards.answer_input/3` through the shared `Cards.compose_input_answer/2`,
+    and `Cards.move_card/4`) — plus these:
+    - approve, reject and answer are refused unless the card is waiting on the person: a review
+      gate with the card `in_review` for approve and reject, `needs_input` for answer;
+    - any move is refused while the card has an active run, and only a top-level stage is a
+      target;
+    - every one carries `seen`, the card version Claude last read (`Cards.version/1`), and is
+      refused, writing nothing, when the card has changed since;
+    - Claude asks before `reject` and `move`. That confirmation is model-side, through the tool
+      descriptions and `instructions`; the server enforces none.
+
+    Existing grants take this on silently: there is no re-consent and no scope column. RE529
+    reverses the RE519/RE520 rule that a connection could never approve, reject, answer or move
+    a card: the `seen` check and the waiting-on-you rule keep a decision from Claude as
+    deliberate as one made in the app, and it is still recorded as the person.
 - **Writes are attributed to the person, marked "via Claude".** `/mcp` acts as
   `{:user, id, via: :claude}`, so every card, comment and activity entry it writes is the
-  person's, with `via: :claude` stored beside it (RE520). `initialize` returns `instructions`
-  that tell the model to ask for the stage, confirm before creating, and link every card.
+  person's, with `via: :claude` stored beside it (RE520) — and since RE529, so is every approve,
+  reject, answer and move. `initialize` returns `instructions` that tell the model to ask for the
+  stage, confirm before creating, confirm before rejecting or moving, go through a card's
+  questions one at a time before answering them in one call, pass `seen`, and link every card.
 - **Registration is bounded by payload caps** (`Connections.registration_limits/0`: the number
   and length of redirect URIs and the length of the client name). Redirect URIs must be
   `https://` or loopback `http://`, with no fragment, and they match exactly at authorize time.

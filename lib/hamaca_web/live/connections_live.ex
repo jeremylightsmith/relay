@@ -9,7 +9,8 @@ defmodule HamacaWeb.ConnectionsLive do
       only source of it) with a labelled Copy, and the two setup steps: claude.ai / Desktop /
       mobile add it as a custom connector; Claude Code runs `claude_code_command/1`, which has
       its own Copy.
-    * **What Claude can do** — `Hamaca.Connections.capabilities/1` for the user's board count,
+    * **What Claude can do** — `Hamaca.Connections.capabilities/2` for the user's board count,
+      worded for the `:connections` surface (RE529, card mockup 02),
       rendered by the shared `HamacaWeb.ConnectionComponents.claude_capabilities/1`.
     * **Connected** — the user's live grants (`Hamaca.Connections.list_grants/1`): client name,
       connected date and when it was last used, emphasised while within `@recent_seconds`; or a
@@ -46,7 +47,7 @@ defmodule HamacaWeb.ConnectionsLive do
       <div id="connections-page" class="mx-auto max-w-xl px-4 py-8">
         <h1 class="m-0 text-[27px] font-semibold tracking-tight text-base-content">Connections</h1>
         <p class="mt-1 text-sm text-base-content/65">
-          Talk to your boards from Claude: ask what's going on, add cards, leave comments.
+          Talk to your boards from Claude: ask what's going on, add cards and comments, and clear what's waiting on you.
         </p>
 
         <section id="connections-claude" class="card mt-4 border border-base-300 bg-base-100 p-5">
@@ -177,7 +178,7 @@ defmodule HamacaWeb.ConnectionsLive do
               </div>
             </div>
             <div id="connections-revoke-note" class="mt-1.5 text-xs text-base-content/55">
-              Revoking signs that client out immediately. Its past cards and comments stay.
+              Revoking signs that client out immediately. Its past cards, comments, approvals and answers stay.
             </div>
           <% end %>
         </section>
@@ -209,7 +210,7 @@ defmodule HamacaWeb.ConnectionsLive do
      |> assign(:page_title, "Connections")
      |> assign(:mcp_url, mcp_url)
      |> assign(:claude_code_command, claude_code_command(mcp_url))
-     |> assign(:capabilities, user |> Boards.list_boards() |> length() |> Connections.capabilities())
+     |> assign(:capabilities, user |> Boards.list_boards() |> length() |> Connections.capabilities(:connections))
      |> assign_grants()}
   end
 

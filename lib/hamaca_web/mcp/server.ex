@@ -30,8 +30,10 @@ defmodule HamacaWeb.Mcp.Server do
 
   @doc """
   How the model should behave on this server (RE520), returned by `initialize`: ask for the stage
-  before adding a card, ask which board when a name is ambiguous, send the human to Hamaca for
-  anything Claude can't do, and always name the board and link the cards.
+  before adding a card, ask which board when a name is ambiguous, and always name the board and
+  link the cards. RE529: approve and answer run when the user asks clearly; `reject` and `move`
+  wait for a yes on the shown transition; `reject` needs a note; answers go one question at a time
+  in chat, then in one call; and every action passes `seen`, re-asking when the card changed.
   """
   @spec instructions() :: String.t()
   def instructions do
@@ -40,7 +42,10 @@ defmodule HamacaWeb.Mcp.Server do
 
     - Before calling `add_card`, call `list_stages` and ask the user which stage the card goes in — never guess it. Then show them the title and description you drafted and confirm before creating the card.
     - If a board name matches more than one board, ask the user which board (by name and key) before asking for the stage.
-    - You can't approve, reject, answer or move cards: those actions are not available through this connection. When asked, say so, and give the card's link so the user can do it in Hamaca.
+    - Approve and answer run when the user asks clearly. Before `reject` or `move`, show the card and the transition (e.g. "HM88 Deploy:Review → back to Deploy") and wait for a yes.
+    - `reject` needs a note. If the user gave no reason, ask for one and don't call the tool.
+    - For `answer`, go through the open questions one at a time in chat, then send every answer in one call, in question order. List the answers back as you send them.
+    - Always pass `seen`, the `Version` from the latest `get_card` / `needs_me`. If a tool says the card changed, show the user what changed and ask again.
     - Name the board you read from, and include card links in every reply.
     """
   end

@@ -201,7 +201,8 @@ defmodule Hamaca.CardsRejectTest do
       assert [image_note, changes] = Activity.list_conversation(card)
       assert %Schemas.Comment{origin: :rejection, origin_question: nil, body: ""} = image_note
       assert Enum.map(image_note.images, & &1.id) == [a.id, b.id]
-      assert %Schemas.Comment{kind: :changes_requested, body: ^note, origin: nil} = changes
+      # RE529: the text note carries the same origin, so the drawer tags it FROM REJECTION too.
+      assert %Schemas.Comment{kind: :changes_requested, body: ^note, origin: :rejection} = changes
     end
 
     test "a blank note is :missing_note and persists nothing", %{card: card, user: user} do

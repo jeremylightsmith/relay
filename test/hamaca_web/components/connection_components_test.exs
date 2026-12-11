@@ -6,10 +6,13 @@ defmodule HamacaWeb.ConnectionComponentsTest do
   alias Hamaca.Connections
   alias HamacaWeb.ConnectionComponents
 
-  @can_seven [
+  @can_seven_boards [
     "Read all 7 of your boards: cards, comments and who has the baton. Boards you join later are included too.",
     "Add cards after asking you which board and stage",
-    "Comment on cards"
+    "Comment on cards",
+    "Approve or reject cards that are waiting on your review. Claude shows you the card and asks before it rejects.",
+    "Answer a card's questions and hand the baton back to the agent",
+    "Move cards between stages, after asking you. Never while an agent is working the card."
   ]
 
   defp capabilities(attrs) do
@@ -25,58 +28,54 @@ defmodule HamacaWeb.ConnectionComponentsTest do
 
   defp squish(text), do: text |> String.split() |> Enum.join(" ")
 
-  defp text(doc, selector), do: doc |> LazyHTML.query(selector) |> LazyHTML.text() |> squish()
-
   defp texts(doc, selector), do: doc |> LazyHTML.query(selector) |> Enum.map(&(&1 |> LazyHTML.text() |> squish()))
 
   defp count(doc, selector), do: doc |> LazyHTML.query(selector) |> Enum.count()
 
   describe "claude_capabilities/1 — :consent (default)" do
-    test "1. the consent list, its three can bullets, and the cannot box after the list" do
+    # RE529 task 4, scenario 8
+    test "1. the consent list: six can bullets with their icons, and no can't box" do
       doc = capabilities(id: "consent", capabilities: Connections.capabilities(7))
 
       assert classes(doc, "#consent-capabilities") == ~w(mt-2 space-y-2.5 text-sm)
-      assert count(doc, "#consent-capabilities li.claude-can") == 3
-      assert texts(doc, "#consent-capabilities li.claude-can") == @can_seven
+      assert count(doc, "#consent-capabilities li.claude-can") == 6
+      assert texts(doc, "#consent-capabilities li.claude-can") == @can_seven_boards
+
+      assert doc |> LazyHTML.query("#consent-capabilities li.claude-can") |> LazyHTML.attribute("class") |> Enum.uniq() ==
+               ["claude-can flex items-start gap-2.5"]
+
       # RE520: each bullet's icon, chosen here in the web layer so Tailwind (which scans only
       # lib/hamaca_web) generates the hero-* class — a domain-typed class renders blank.
-      assert doc
-             |> LazyHTML.query("#consent-capabilities li.claude-can > span[class*=hero-]")
-             |> LazyHTML.attribute("class")
-             |> Enum.map(&(&1 |> String.split() |> hd())) ==
-               ["hero-eye", "hero-plus-circle", "hero-chat-bubble-left"]
+      icons = LazyHTML.query(doc, "#consent-capabilities li.claude-can > span[class*=hero-]")
 
-      assert count(doc, "div#consent-cannot") == 1
-      assert count(doc, "#consent-capabilities #consent-cannot") == 0
+      assert icons |> LazyHTML.attribute("class") |> Enum.map(&(&1 |> String.split() |> hd())) ==
+               [
+                 "hero-eye",
+                 "hero-plus-circle",
+                 "hero-chat-bubble-left",
+                 "hero-check-badge",
+                 "hero-question-mark-circle",
+                 "hero-arrows-right-left"
+               ]
 
-      assert classes(doc, "#consent-cannot") ==
-               ~w(mt-3 flex items-start gap-2.5 rounded-box border border-base-300 p-3 text-xs text-base-content/65)
+      assert icons |> LazyHTML.attribute("class") |> Enum.map(&(&1 |> String.split() |> tl())) |> Enum.uniq() ==
+               [~w(size-4 mt-0.5 shrink-0 text-base-content/65)]
 
-      assert text(doc, "#consent-cannot .font-medium") == "can't"
+      assert count(doc, "#consent-cannot") == 0
     end
   end
 
   describe "claude_capabilities/1 — :list" do
-    test "2. the Connections list: check-circle bullets and a plain cannot item last" do
+    # RE529 task 4, scenario 8
+    test "2. the Connections list: six check-circle bullets and no cannot item" do
       doc = capabilities(id: "connections", capabilities: Connections.capabilities(7), variant: :list)
 
       assert classes(doc, "#connections-capabilities") == ~w(mt-3 space-y-2 text-sm)
-      assert count(doc, "#connections-capabilities li.claude-can") == 3
-      assert count(doc, "#connections-capabilities li.claude-can .hero-check-circle.text-success") == 3
-      assert texts(doc, "#connections-capabilities li.claude-can") == @can_seven
-
-      assert count(doc, "#connections-capabilities li#connections-cannot") == 1
-      assert classes(doc, "#connections-cannot") == ~w(flex items-start gap-2 text-base-content/65)
-      assert count(doc, "#connections-cannot .hero-no-symbol") == 1
-
-      assert text(doc, "#connections-cannot") ==
-               "Claude can't approve, reject, answer questions or move cards. Those stay with you in Hamaca."
-
-      assert count(doc, "#connections-cannot .font-medium") == 0
-
-      assert doc |> LazyHTML.query("#connections-capabilities > li") |> Enum.at(-1) |> LazyHTML.attribute("id") == [
-               "connections-cannot"
-             ]
+      assert count(doc, "#connections-capabilities li.claude-can") == 6
+      assert count(doc, "#connections-capabilities li.claude-can .hero-check-circle.text-success") == 6
+      assert count(doc, "#connections-capabilities > li") == 6
+      assert texts(doc, "#connections-capabilities li.claude-can") == @can_seven_boards
+      assert count(doc, "#connections-cannot") == 0
     end
   end
 
@@ -84,7 +83,7 @@ defmodule HamacaWeb.ConnectionComponentsTest do
     test "3. two hand-built bullets render in order in both variants" do
       caps = %{
         can: [%{key: :read, title: "A", detail: " one"}, %{key: :comment, title: "B", detail: " two"}],
-        cannot: "Claude can't X."
+        recorded: "R"
       }
 
       for variant <- [:consent, :list] do
@@ -102,13 +101,6 @@ defmodule HamacaWeb.ConnectionComponentsTest do
       assert ConnectionComponents.client_label("   ") == "An application"
       assert ConnectionComponents.client_label(nil) == "An application"
       assert ConnectionComponents.client_label(42) == "An application"
-    end
-  end
-
-  describe "cannot_parts/1" do
-    test "5. splits around the first \"can't\", or returns the whole sentence" do
-      assert ConnectionComponents.cannot_parts("Claude can't approve.") == {"Claude ", "can't", " approve."}
-      assert ConnectionComponents.cannot_parts("No contraction here") == {"No contraction here", nil, ""}
     end
   end
 end

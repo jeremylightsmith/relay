@@ -407,6 +407,12 @@ sharing behavior.
   list as an image-only note tagged with its origin (`{:answer, n}` / `:rejection`) *before*
   the answer / changes-requested comment, all in one `Repo.transaction` — a failed answer or
   reject (or a bad image id) leaves no note behind; empty opts behave exactly as `/3` (RE428).
+  `compose_input_answer/2` (RE529) is the one answer composer: `{:picks, values}` against
+  `latest_questions/1` → `compose_answer/2`'s numbered block, or `{:text, text}` as-is, refusing
+  `:not_needs_input` / `:invalid_request` — `/api/all`'s answer endpoint and the MCP tools share
+  it. `version/1` (RE529) is an opaque 12-hex card-version token over the card's stage, status
+  and newest `Schemas.Activity.decision_types/0` activity id: a move, status change, new
+  question, approve, reject or answer changes it; a comment or agent chatter does not.
   `failed` (RLY-179) is set only by `Hamaca.Cards.mark_failed/3` when a
   run ends terminally — a separate path from `needs_input`'s genuine question.
   **Tasks** (RE355) are addressable `sub_tasks` rows with a nullable markdown `body`:
@@ -831,21 +837,33 @@ sharing behavior.
   refresh tokens `refresh_token_ttl_seconds/0` (30 d); every mint deletes the grant's expired
   tokens. Auth bumps `grant.last_used_at`, throttled by `Accounts.last_used_throttle_seconds/0`
   (the same throttle user tokens use). `list_grants/1` and `revoke_grant/2` back disconnecting.
+  `revoke_grant/2` stamps `revoked_at` and deletes the grant's refresh tokens and codes but
+  **keeps its access tokens** (RE529): they never authenticate again — an unexpired one is
+  `{:error, :revoked}` from `authenticate_access_token/1` (an expired, unknown, refresh-kind or
+  suspended/deleted user's token stays plain `:error`) — they expire within
+  `access_token_ttl_seconds/0`, the next mint sweeps them, and `authorize/3` deletes a revoked
+  grant's leftover tokens in the same transaction as the reconnecting upsert, so reconnecting
+  never revives an old access token.
   **On the web (RE521):** `HamacaWeb.ConnectionsLive` (`/account/connections`, in the
   `:require_authenticated` live_session; the avatar menu's **Connections** item, directly under
   Billing and never gated by `Billing.enabled?/0`). It shows `OAuthMetadata.resource_url/0` and
   the Claude Code `claude mcp add` command (each with the shared `copy_button/1`), renders
-  `capabilities/1` for the user's board count through
+  `capabilities/2` for the user's board count (worded for `:connections`) through
   `HamacaWeb.ConnectionComponents.claude_capabilities/1` (the same component as the consent
   screen), and lists `list_grants/1` (connected date, last use) with **Revoke** (behind a confirm)
   → `revoke_grant/2`, which flashes the client's name; an id that isn't one of the listed grants
   flashes "That connection is already gone." and reloads the list. It has no PubSub topic, so
   `last_used_at` (and a revoke in another tab) shows on reload. The consent screen's footer links
   to it.
-  `capabilities/1` is the **one** definition of the consent bullets: `%{can, cannot, recorded}` —
-  `can` is read, (RE520) add cards (after asking which board and stage) and comment; `recorded`
-  is the "recorded as you, marked \"via Claude\"" line the consent screen shows as
-  `#consent-recorded` under the can't box. Errors are the OAuth vocabulary: `:invalid_request`, `:invalid_client`,
+  `capabilities/2` is the **one** definition of the consent bullets: `%{can, recorded}` —
+  `can` is read, (RE520) add cards (after asking which board and stage) and comment, and (RE529)
+  approve or reject, answer a card's questions and move between stages, each keyed
+  (`:read | :add_cards | :comment | :approve_reject | :answer | :move`) for its web-layer icon;
+  `recorded` is the "recorded as you, marked \"via Claude\"" line the consent screen shows as
+  `#consent-recorded` under the list. There is no can't line, and existing grants pick up new
+  abilities silently — no per-grant copy, no re-consent. Its `surface` (`capability_surfaces/0`:
+  `:consent`, the default, or `:connections`) words only the three RE529 abilities — the consent
+  screen's copy (card mockup 01) vs the Connections page's (mockup 02); keys and order match. Errors are the OAuth vocabulary: `:invalid_request`, `:invalid_client`,
   `:invalid_grant`, `:invalid_redirect_uri`, `:invalid_client_metadata`. Depends on Accounts,
   Repo and Schemas — never the reverse. The web side is the hand-rolled OAuth 2.1 authorization
   server ([ADR 0015](../adr/0015-mcp-server-for-claude-clients.md)): `GET
@@ -875,20 +893,26 @@ sharing behavior.
   and assigns `:current_user`, the `{:user, id, via: :claude}` actor (RE520) and `:oauth_grant`; anything else is 401
   with `www-authenticate: Bearer resource_metadata="<OAuthMetadata.resource_metadata_url/0>"`
   (plus `, error="invalid_token"` when a bearer was rejected) — the challenge that starts a
-  client's sign-in. `HamacaWeb.McpController` hands the body, user and actor to
+  client's sign-in. The 401 body is `{"error": "unauthorized"}`, except a revoked connection's
+  still-unexpired token (RE529, `{:error, :revoked}`), whose body adds `error_description`
+  (`McpAuth.revoked_description/0`: Hamaca has disconnected Claude, nothing changed, reconnect in
+  Claude's connector settings). `HamacaWeb.McpController` hands the body, user and actor to
   `HamacaWeb.Mcp.Server.handle/3` (`initialize` negotiates one of `protocol_versions/0` and
   returns `Server.instructions/0` — ask for the stage before `add_card`, ask which board when a
-  name is ambiguous, send approve/reject/answer/move to Hamaca with the card's link, link every
-  card — `ping`, `tools/list`, `tools/call`; a
+  name is ambiguous, approve and answer when asked clearly but show the transition and wait for a
+  yes before `reject` or `move`, ask for a reject note when none was given, go through `answer`'s
+  questions one at a time then send every answer in one call, always pass `seen` and re-ask when
+  the card changed, link every card — `ping`, `tools/list`, `tools/call`; a
   notification is 202 with an empty body; an unknown method is `-32601`, an unknown tool
   `-32602`, and a non-request body — a batch array included — is `-32600` with HTTP 400). The
   tools are `HamacaWeb.Mcp.Tool` modules (`call(user, actor, args)`) listed once in
-  `HamacaWeb.Mcp.Tools.all/0` — five read (the four below plus `list_stages`), two write. The reads: `list_boards` (`Boards.list_boards_for_display/1` + the needs-you feed's
+  `HamacaWeb.Mcp.Tools.all/0` — five read (the four below plus `list_stages`) and six write (`add_card`, `add_comment`, then the four decisions `approve`, `reject`, `answer`, `move`, RE529). The reads: `list_boards` (`Boards.list_boards_for_display/1` + the needs-you feed's
   per-board count), `board_status` (`Boards.resolve_board/2` → `Cards.board_digest/3`: waiting
   on you, agents working, shipped this week, at most `BoardStatus.section_limit/0` rows per
   section), `needs_me` (`Cards.needs_you_feed/1` grouped by board, oldest `waiting_since/1`
-  first) and `get_card` (`Format.resolve_card/3` — `Cards.resolve_ref/3`, narrowed by an optional
-  `board` — + `Activity.list_timeline/1`). `list_stages` (RE520) is a
+  first, each row ending ` · Version: <Cards.version/1>` — `board_status`'s rows carry none) and
+  `get_card` (`Format.resolve_card/3` — `Cards.resolve_ref/3`, narrowed by an optional
+  `board` — + `Activity.list_timeline/1`; its state line ends `Version: <Cards.version/1>`, RE529). `list_stages` (RE520) is a
   read that feeds `add_card`: `Boards.intake_stages/1` with `Cards.column_card_counts/1`, so Claude
   can ask which stage; it writes nothing and ignores the actor and the paused check. The two
   writes (RE520), each recorded as the via-Claude actor and refused on a paused board
@@ -898,7 +922,30 @@ sharing behavior.
   `Boards.get_intake_stage/2`, a blank-title check, then `Cards.create_card/3` with only `title`
   and `description`, as `/api/all` does) and `add_comment` (`Format.resolve_card/3`, a blank-body
   check, then `Activity.add_comment_with_entry/2`, so the Activity tab gets a `:commented` entry
-  too). Nothing reachable from `/mcp` approves, rejects, answers or moves. Each replies with
+  too). The decisions (RE529) act as the same via-Claude actor and call the functions `/api/all`
+  calls — `approve` (`ref`, `seen`) → `Cards.approve/2`, `reject` (`ref`, `note`, `seen`) →
+  `Cards.reject/3` to the derived `Cards.reject_target/1`, `answer` (`ref`, `answers`, `seen`) →
+  `Cards.compose_input_answer/2` (shared with `/api/all`'s answer) then ONE `Cards.answer_input/3`,
+  and `move` (`ref`, `stage`, `seen`) → `Cards.move_card/4` at `Cards.append_index/0` (the bottom
+  of the stage). Each checks, in order: its required args (a missing `seen` →
+  `Format.seen_required/1`), `Format.resolve_card/3`, `Format.writable/1`, `Format.check_seen/4`
+  (`seen` ≠ `Cards.version/1` — which changes only on a stage, status or
+  `Schemas.Activity.decision_types/0` change — → "changed since I read it" plus the card as
+  `GetCard.render/3` shows it now, so a stale read is refused before anything else about the card),
+  then its own rule. `approve` / `reject`: `Format.awaiting_review/2` (a review-type stage and
+  `Schemas.Card.awaiting_review?/1`, else `Format.not_waiting/3`'s reason), then a blank note / no
+  reject target / `:no_next_stage` (`Cards.no_next_stage_message/1`). `answer`:
+  `Schemas.Card.awaiting_answer?/1` (else `Format.not_waiting/3` `:answer`), then the count —
+  one answer per `Cards.latest_questions/1` question, exactly one for a plain question — then no
+  blank answer; however many questions, that is one answer comment and one `:input_answered` row,
+  and the reply says who holds the baton now. `move`: the stage by name through
+  `Boards.get_intake_stage/2` (top-level only, so a substage is never a target; an unknown name
+  lists `Boards.intake_stages/1`), "already in" that stage, then any `Runs.active_run/1` (running
+  or parked) refuses, naming the run, its node and when it started — wider than
+  `Cards.move_card/4`'s own `:would_strand_run`, which stays as the backstop. Every refusal writes
+  nothing and, once the card is known, ends with its link (`Format.with_link/3`). Confirming before
+  `reject` and `move` is the model's job (`Server.instructions/0`, the tool descriptions); the
+  server enforces none. Each replies with
   markdown whose cards carry their ref and an absolute link (`HamacaWeb.Mcp.Format`); an
   ambiguous or unknown board is an `isError` sentence the model relays, and a foreign board reads
   exactly like a missing one.

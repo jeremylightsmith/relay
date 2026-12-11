@@ -97,8 +97,14 @@ defmodule HamacaWeb.BoardLiveRejectImagesTest do
 
   defp attachments(card), do: Repo.all(from a in Attachment, where: a.card_id == ^card.id, order_by: a.inserted_at)
 
+  # The rejection's image notes — the text note (`:changes_requested`) carries origin :rejection too (RE529).
   defp rejection_notes(card),
-    do: Repo.all(from c in Comment, where: c.card_id == ^card.id and c.origin == :rejection, preload: :images)
+    do:
+      Repo.all(
+        from c in Comment,
+          where: c.card_id == ^card.id and c.origin == :rejection and c.kind == :comment,
+          preload: :images
+      )
 
   defp placeholder(name), do: "![Uploading #{name}…]()"
 

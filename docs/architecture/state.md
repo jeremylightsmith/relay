@@ -13,6 +13,7 @@ what each term *means*; the sections below say what each value *does*.
 <!-- BEGIN generated: vocabularies -->
 | Vocabulary | Values | Owner |
 | --- | --- | --- |
+| Activity decision type | `moved` · `status_changed` · `needs_input` · `approved` · `rejected` · `input_answered` | `Schemas.Activity.decision_types/0` |
 | Billing admin action | `comp` · `uncomp` · `hold` · `lift_hold` · `extend` · `retry_charge` | `Schemas.BillingAdminEntry.actions/0` |
 | Billing admin refusal | `already_comped` · `not_comped` · `reason_required` · `already_held` · `not_held` · `invalid_days` · `no_paid_through` · `not_retryable` | `Hamaca.Billing.admin_refusals/0` |
 | Billing attempt kind | `trial_end` · `renewal` · `returned` | `Schemas.BillingPaymentAttempt.kinds/0` |

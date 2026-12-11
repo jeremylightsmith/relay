@@ -305,6 +305,8 @@ defmodule Hamaca.Push do
     actor_user_id =
       case actor do
         {:user, id} -> id
+        # RE529 — a user acting through Claude is still that user: never push them their own action.
+        {:user, id, _opts} -> id
         _other -> nil
       end
 

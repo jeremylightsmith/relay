@@ -34,6 +34,7 @@ defmodule Mix.Tasks.Hamaca.GenVocab do
   # this list is only the registry of which sets the docs publish.
   @vocabularies [
     {"Card status", {Schemas.Card, :statuses}},
+    {"Activity decision type", {Schemas.Activity, :decision_types}},
     {"Run status", {Schemas.Run, :statuses}},
     {"Run parked reason", {Schemas.Run, :parked_reasons}},
     {"Run resume-refusal reason", {Schemas.Run, :resume_refusal_reasons}},

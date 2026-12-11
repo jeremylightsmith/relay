@@ -47,6 +47,9 @@ defmodule HamacaWeb.Browser.StoryMapCreateTest do
       |> visit("/dev/login")
       |> assert_has("body .phx-connected")
       |> visit("/board/#{board.slug}/story-map")
+      # The button is in the dead render too; a click before the socket connects is dropped
+      # and the draft never opens (seen under full-suite load). Wait for the connect first.
+      |> assert_has("body .phx-connected")
       |> assert_has("#story-map-empty-add-activity")
       |> click("#story-map-empty-add-activity")
       |> assert_has(@input)

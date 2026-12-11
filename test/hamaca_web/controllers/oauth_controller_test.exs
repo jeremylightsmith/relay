@@ -159,15 +159,20 @@ defmodule HamacaWeb.OAuthControllerTest do
 
       items = doc |> LazyHTML.query("#consent-capabilities li") |> Enum.map(&(&1 |> LazyHTML.text() |> squish()))
 
+      # RE529 task 4, scenario 9 — six abilities, no can't box.
       assert items == [
                "Read all 7 of your boards: cards, comments and who has the baton. Boards you join later are included too.",
                "Add cards after asking you which board and stage",
-               "Comment on cards"
+               "Comment on cards",
+               "Approve or reject cards that are waiting on your review. Claude shows you the card and asks before it rejects.",
+               "Answer a card's questions and hand the baton back to the agent",
+               "Move cards between stages, after asking you. Never while an agent is working the card."
              ]
 
       assert text(doc, "#consent-recorded") == ~s(Everything Claude does is recorded as you, marked "via Claude".)
 
-      assert text(doc, "#consent-cannot") =~ "approve, reject, answer questions or move cards"
+      assert doc |> LazyHTML.query("#consent-cannot") |> Enum.count() == 0
+      refute text(doc, "#oauth-consent") =~ "Claude can't approve"
       assert doc |> LazyHTML.query("#consent-allow") |> Enum.count() == 1
       assert doc |> LazyHTML.query("#consent-cancel") |> Enum.count() == 1
 
@@ -271,14 +276,9 @@ defmodule HamacaWeb.OAuthControllerTest do
       assert ~w(mt-5 flex items-center gap-3 rounded-box bg-base-200 p-3) -- classes.("#consent-account") == []
       assert ~w(link text-xs text-base-content/65) -- classes.("#consent-not-you") == []
       assert ~w(mt-2 space-y-2.5 text-sm) -- classes.("#consent-capabilities") == []
-
-      assert ~w(mt-3 flex items-start gap-2.5 rounded-box border border-base-300 p-3 text-xs text-base-content/65) --
-               classes.("#consent-cannot") == []
-
       assert ~w(btn btn-ghost flex-1) -- classes.("#consent-cancel") == []
       assert ~w(btn btn-primary flex-1) -- classes.("#consent-allow") == []
       assert text(doc, "#oauth-consent") =~ "CLAUDE WILL BE ABLE TO"
-      assert text(doc, "#consent-cannot .font-medium") == "can't"
 
       # RE520 — the recorded-as-you line, and the two write bullets' icons.
       assert ~w(mt-3 text-xs text-base-content/55) -- classes.("#consent-recorded") == []

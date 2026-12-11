@@ -2888,7 +2888,10 @@ defmodule Hamaca.Cards do
       # work/planning stage takes it on. A human dragging a card into ANY work stage —
       # AI-enabled or not — becomes its owner, which locks the agent out (the runner
       # skips human-owned cards, rule 4).
-      work_stage?(target) and match?({:user, _}, actor) -> put_owners(card, [actor], actor)
+      # RE529 — a user acting through Claude claims as that user: the OWNER is the plain
+      # `{:user, id}` (insert_owner/2 takes nothing else); the log keeps the full actor so
+      # the entry still records `via: :claude`.
+      work_stage?(target) and user_actor(actor) != nil -> put_owners(card, [user_actor(actor)], actor)
       # rule 1: a non-human mover (the runner/API acting as :agent) dropping an unowned
       # card into an AI-enabled stage delegates it to Hamaca AI.
       ai_work_stage?(target) -> put_owners(card, [:agent], actor)
@@ -2896,6 +2899,12 @@ defmodule Hamaca.Cards do
       true -> card
     end
   end
+
+  # The human behind `actor` as a plain `{:user, id}` — a via-Claude actor is that same user
+  # (RE529). nil for a non-human actor.
+  defp user_actor({:user, user_id}), do: {:user, user_id}
+  defp user_actor({:user, user_id, _opts}), do: {:user, user_id}
+  defp user_actor(_actor), do: nil
 
   # Replaces the owner list from INSIDE an already-open transaction (the claim runs inside
   # move_card/4's txn). Mirrors set_owners/3's delete-all + insert but does NOT open its own
@@ -3021,7 +3030,8 @@ defmodule Hamaca.Cards do
   `{:error, :not_in_review | :missing_note | :invalid_target | changeset}`.
 
   RE428 — `opts[:image_ids]` (default `[]`): image attachments on this card, posted first as
-  one image note from `actor` with `origin: :rejection`. The note and the reject are one
+  one image note from `actor` with `origin: :rejection`; the text note carries the same origin
+  (RE529). The note and the reject are one
   transaction: any failure (including a bad image id or too many images — the note's
   changeset) leaves neither behind. `note` itself is unchanged.
   """
@@ -3064,7 +3074,7 @@ defmodule Hamaca.Cards do
 
     with {:ok, moved} <- move_card(card, target, @append_index, actor),
          {:ok, ready} <- ready_for_rework(moved, target, actor),
-         :ok <- attach_note(ready, note, actor, :changes_requested) do
+         :ok <- attach_note(ready, note, actor, %{kind: :changes_requested, origin: :rejection}) do
       log_gate(ready, :rejected, actor, from_stage, target, note)
       {:ok, put_rejection(ready, from_stage, target, note, actor, rejected_at)}
     end
@@ -3329,6 +3339,62 @@ defmodule Hamaca.Cards do
   end
 
   @doc """
+  Composes the answer an `:needs_input` card records, from either input shape (RE529): the
+  stepper's structured `{:picks, values}` (positional, matched to `latest_questions/1`) or a
+  free-text `{:text, text}`, returned as-is (untrimmed) when not blank. Shared by `/api/all`'s
+  answer endpoint and the MCP `answer` tool so the two cannot drift.
+
+  `{:error, :not_needs_input}` when the card isn't waiting on an answer; `{:error,
+  :invalid_request}` for empty picks, picks against a plain-string question, blank text or `nil`.
+  """
+  @spec compose_input_answer(Card.t(), {:picks, [String.t()]} | {:text, String.t()} | nil) ::
+          {:ok, String.t()} | {:error, :not_needs_input | :invalid_request}
+  def compose_input_answer(%Card{status: :needs_input} = card, {:picks, [_ | _] = values}) do
+    case latest_questions(card) do
+      nil ->
+        {:error, :invalid_request}
+
+      questions ->
+        indexed = values |> Enum.with_index() |> Map.new(fn {value, index} -> {index, value} end)
+        {:ok, compose_answer(questions, indexed)}
+    end
+  end
+
+  def compose_input_answer(%Card{status: :needs_input}, {:text, text}) when is_binary(text) do
+    if String.trim(text) == "", do: {:error, :invalid_request}, else: {:ok, text}
+  end
+
+  def compose_input_answer(%Card{status: :needs_input}, _input), do: {:error, :invalid_request}
+  def compose_input_answer(%Card{}, _input), do: {:error, :not_needs_input}
+
+  @doc """
+  An opaque version token for the card (RE529): the first 12 lowercase hex characters of a
+  SHA-256 over its stage, its status and the id of its newest decision activity
+  (`Schemas.Activity.decision_types/0`). It changes on a move, a status change, a new question,
+  an approve, a reject or an answer — but not on a comment or agent chatter.
+
+  `stage_id` and `status` come from the struct given, the newest activity id from the database,
+  so pass a freshly loaded card. One query; writes nothing.
+  """
+  @spec version(Card.t()) :: String.t()
+  def version(%Card{id: card_id, stage_id: stage_id, status: status}) do
+    decision_types = Schemas.Activity.decision_types()
+
+    newest =
+      Repo.one(
+        from(a in Schemas.Activity,
+          where: a.card_id == ^card_id and a.type in ^decision_types,
+          select: max(a.id)
+        )
+      )
+
+    :sha256
+    |> :crypto.hash("#{stage_id}:#{status}:#{newest || 0}")
+    |> Base.encode16(case: :lower)
+    |> binary_part(0, 12)
+  end
+
+  @doc """
   The structured questions from the card's newest `:needs_input` entry (RLY-71's
   `meta["questions"]`), or `nil` when the card was blocked with a plain-string question or was
   never blocked. The native answer endpoint (RLY-80) reads this to compose its `answers[]` picks
@@ -3438,6 +3504,9 @@ defmodule Hamaca.Cards do
     user.name || user.email
   end
 
+  # RE529 — a user acting through Claude (`{:user, id, via: :claude}`) is still that user.
+  defp actor_display_name({:user, user_id, _opts}), do: actor_display_name({:user, user_id})
+
   # Shared approve/reject transition: move to the bottom of `target` (the snap in
   # move_card/4 sets the arrival status), attach the note (rejects only), then log the
   # :approved/:rejected entry.
@@ -3449,11 +3518,14 @@ defmodule Hamaca.Cards do
     end
   end
 
-  defp attach_note(card, note, actor, kind \\ :comment)
-  defp attach_note(_card, nil, _actor, _kind), do: :ok
+  # `extra` sets the note's kind (default a plain comment) and origin. RE529 — a reject's own note
+  # is `:changes_requested` with `origin: :rejection`, like the image note RE428 posts before it,
+  # so the drawer tags it FROM REJECTION (then VIA CLAUDE when Claude rejected).
+  defp attach_note(card, note, actor, extra \\ %{})
+  defp attach_note(_card, nil, _actor, _extra), do: :ok
 
-  defp attach_note(%Card{} = card, note, actor, kind) do
-    case Activity.add_comment(card, %{actor: actor, body: note, kind: kind}) do
+  defp attach_note(%Card{} = card, note, actor, extra) do
+    case Activity.add_comment(card, Map.merge(%{actor: actor, body: note, kind: :comment}, extra)) do
       {:ok, _comment} -> :ok
       {:error, changeset} -> {:error, changeset}
     end

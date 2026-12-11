@@ -12,6 +12,7 @@ defmodule HamacaWeb.McpControllerTest do
   alias HamacaWeb.Mcp.Format
   alias HamacaWeb.Mcp.Server
   alias HamacaWeb.Mcp.Tools.BoardStatus
+  alias HamacaWeb.McpAuth
   alias Schemas.Card
   alias Schemas.Comment
   alias Schemas.OAuthGrant
@@ -99,21 +100,17 @@ defmodule HamacaWeb.McpControllerTest do
              ]
     end
 
-    # Scenario 9
-    test "an expired token, a revoked grant's token and a relayu_ user token are 401 invalid_token", %{conn: conn} do
+    # Scenario 9; RE529 task 4, scenario 7
+    test "an expired token and a relayu_ user token are 401 invalid_token with no error_description", %{conn: conn} do
       expired_user = insert(:user)
       %{token: expired} = connect!(expired_user)
       [_sentinel, prefix, _secret] = String.split(expired, "_", parts: 3)
       past = DateTime.add(DateTime.truncate(DateTime.utc_now(), :second), -60, :second)
       Repo.update_all(from(t in OAuthToken, where: t.token_prefix == ^prefix), set: [expires_at: past])
 
-      revoked_user = insert(:user)
-      %{token: revoked, grant: grant} = connect!(revoked_user)
-      :ok = Connections.revoke_grant(revoked_user, grant.id)
-
       {:ok, %{token: user_token}} = Accounts.create_user_api_token(insert(:user))
 
-      for token <- [expired, revoked, user_token] do
+      for token <- [expired, user_token] do
         conn = conn |> bearer(token) |> rpc("ping")
 
         assert json_response(conn, 401) == %{"error" => "unauthorized"}
@@ -121,6 +118,30 @@ defmodule HamacaWeb.McpControllerTest do
         assert challenge =~ "resource_metadata="
         assert challenge =~ ~s(error="invalid_token")
       end
+    end
+
+    # RE529 task 4, scenario 6
+    test "a revoked grant's token is 401 invalid_token with the readable error_description", %{conn: conn} do
+      revoked_user = insert(:user)
+      %{token: revoked, grant: grant} = connect!(revoked_user)
+      :ok = Connections.revoke_grant(revoked_user, grant.id)
+
+      conn =
+        conn
+        |> bearer(revoked)
+        |> rpc("tools/call", %{"name" => "approve", "arguments" => %{"ref" => "RE1", "seen" => "x"}})
+
+      assert json_response(conn, 401) == %{
+               "error" => "unauthorized",
+               "error_description" =>
+                 "Hamaca has disconnected Claude: this connection was revoked from Connections. Nothing changed. Reconnect Hamaca in Claude's connector settings to keep going."
+             }
+
+      assert McpAuth.revoked_description() == json_response(conn, 401)["error_description"]
+
+      assert [challenge] = get_resp_header(conn, "www-authenticate")
+      assert challenge =~ "resource_metadata="
+      assert challenge =~ ~s(error="invalid_token")
     end
 
     test "a suspended user's token is 401, and works again once unsuspended (RE510)", %{
@@ -181,17 +202,19 @@ defmodule HamacaWeb.McpControllerTest do
       assert conn.resp_body == ""
     end
 
-    # Scenario 13 · RE520 scenario 1
-    test "tools/list lists the four read tools then the three write tools", %{authed: authed} do
+    # Scenario 13 · RE520 scenario 1 · RE529 scenario 14
+    test "tools/list lists the read tools, then the write tools, then approve, reject, answer and move",
+         %{authed: authed} do
       tools = authed |> rpc("tools/list") |> json_response(200) |> get_in(["result", "tools"])
 
-      assert Enum.map(tools, & &1["name"]) ==
-               ["list_boards", "board_status", "needs_me", "get_card", "list_stages", "add_card", "add_comment"]
+      expected =
+        ~w(list_boards board_status needs_me get_card list_stages add_card add_comment approve reject answer move)
+
+      assert Enum.map(tools, & &1["name"]) == expected
 
       for tool <- tools do
         assert is_binary(tool["description"]) and String.trim(tool["description"]) != ""
         assert tool["inputSchema"]["type"] == "object"
-        refute tool["name"] =~ ~r/approve|reject|answer|move/
       end
 
       required = Map.new(tools, &{&1["name"], &1["inputSchema"]["required"]})
@@ -199,6 +222,10 @@ defmodule HamacaWeb.McpControllerTest do
       assert required["list_stages"] == ["board"]
       assert required["add_card"] == ["board", "stage", "title", "description"]
       assert required["add_comment"] == ["ref", "body"]
+      assert required["approve"] == ["ref", "seen"]
+      assert required["reject"] == ["ref", "note", "seen"]
+      assert required["answer"] == ["ref", "answers", "seen"]
+      assert required["move"] == ["ref", "stage", "seen"]
     end
 
     # RE520 scenario 2
@@ -208,9 +235,21 @@ defmodule HamacaWeb.McpControllerTest do
 
       assert is_binary(instructions) and String.trim(instructions) != ""
 
-      for phrase <- ["list_stages", "which stage", "approve", "link"] do
+      for phrase <- ["list_stages", "which stage", "Approve and answer", "link"] do
         assert instructions =~ phrase
       end
+    end
+
+    # RE529 scenario 15
+    test "initialize instructions say when to ask before acting and to pass seen", %{authed: authed} do
+      result = authed |> rpc("initialize", %{"protocolVersion" => "2025-06-18"}) |> json_response(200)
+      instructions = result["result"]["instructions"]
+
+      for phrase <- ["seen", "Before `reject` or `move`", "one call"] do
+        assert instructions =~ phrase
+      end
+
+      refute instructions =~ "You can't approve"
     end
 
     # Scenario 14
@@ -382,7 +421,7 @@ defmodule HamacaWeb.McpControllerTest do
       refute text =~ Cards.ref(foreign, foreign_card)
 
       rows = text |> String.split("\n") |> Enum.filter(&String.starts_with?(&1, "- "))
-      assert Enum.all?(rows, &(&1 =~ ~r/^- \[[A-Z]+\d+\]\(http.+\?card=[A-Z]+\d+\) .+ · .+ ago$/))
+      assert Enum.all?(rows, &(&1 =~ ~r/^- \[[A-Z]+\d+\]\(http.+\?card=[A-Z]+\d+\) .+ · .+ ago · Version: [0-9a-f]{12}$/))
 
       refs = for [ref] <- Regex.scan(~r/^- \[([A-Z]+\d+)\]/m, text, capture: :all_but_first), do: ref
       feed_refs = for %{card: card} <- Cards.needs_you_feed(user), do: Cards.ref(card.board, card)
@@ -392,9 +431,36 @@ defmodule HamacaWeb.McpControllerTest do
     test "with nothing waiting it says so", %{authed: authed} do
       assert {"Nothing is waiting on you right now.", false} = call_tool(authed, "needs_me")
     end
+
+    # RE529 Scenario 12
+    test "each row ends with the card's Version; board_status's row does not", %{authed: authed, user: user} do
+      %{board: board, review: review} = relay_board(user)
+      card = insert(:card, stage: review, status: :in_review)
+      version = Cards.version(Repo.get!(Card, card.id))
+
+      {text, false} = call_tool(authed, "needs_me")
+      assert String.ends_with?(line_with(text, card_link(board, card)), " · Version: #{version}")
+
+      {status, false} = call_tool(authed, "board_status", %{"board" => board.slug})
+      [_, waiting] = String.split(status, "**Waiting on you (1)**\n", parts: 2)
+      row = line_with(waiting, card_link(board, card))
+      assert row
+      refute row =~ "Version:"
+    end
   end
 
   describe "get_card" do
+    # RE529 Scenario 11
+    test "the state line carries the card's Version", %{authed: authed, user: user} do
+      %{board: board, backlog: backlog} = relay_board(user)
+      card = insert(:card, stage: backlog, status: :ready)
+      version = Cards.version(Repo.get!(Card, card.id))
+
+      {text, false} = call_tool(authed, "get_card", %{"ref" => Cards.ref(board, card)})
+
+      assert "Stage: Backlog · Status: ready · Baton: nobody · Version: #{version}" in String.split(text, "\n")
+    end
+
     # Scenario 21
     test "the card's header, spec excerpt and 10 newest timeline entries", %{authed: authed, user: user} do
       board = member_board(user, name: "Relay", key: "RGC")
@@ -602,6 +668,21 @@ defmodule HamacaWeb.McpControllerTest do
       assert card_count(board) == 1
       assert comment_count(card) == 0
       assert activity_count(card) == 0
+    end
+  end
+
+  describe "approve" do
+    # RE529 scenario 16
+    test "approves end to end with the Version get_card showed", %{authed: authed, user: user} do
+      %{board: board, review: review} = relay_board(user)
+      card = insert(:card, stage: review, status: :in_review, title: "Board switcher")
+      ref = Cards.ref(board, card)
+
+      {card_text, false} = call_tool(authed, "get_card", %{"ref" => ref})
+      [_, version] = Regex.run(~r/Version: (\w+)/, card_text)
+
+      {text, false} = call_tool(authed, "approve", %{"ref" => ref, "seen" => version})
+      assert String.starts_with?(text, "Approved **#{ref}**")
     end
   end
 

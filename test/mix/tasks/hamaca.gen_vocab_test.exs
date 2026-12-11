@@ -47,6 +47,7 @@ defmodule Mix.Tasks.Hamaca.GenVocabTest do
       labels = GenVocab.vocabularies() |> Enum.map(&elem(&1, 0)) |> Enum.sort()
 
       assert labels == [
+               "Activity decision type",
                "Billing admin action",
                "Billing admin refusal",
                "Billing attempt kind",

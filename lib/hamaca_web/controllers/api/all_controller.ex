@@ -114,7 +114,7 @@ defmodule HamacaWeb.Api.AllController do
   def answer(conn, %{"ref" => ref} = params) do
     with {:ok, board, card} <- Cards.resolve_ref(conn.assigns.current_user, ref, params["board"]),
          :ok <- writable(board),
-         {:ok, answer} <- compose(card, params),
+         {:ok, answer} <- Cards.compose_input_answer(card, answer_input(params)),
          {:ok, card} <- Cards.answer_input(card, answer, conn.assigns.actor) do
       render_card(conn, board, card)
     end
@@ -173,25 +173,11 @@ defmodule HamacaWeb.Api.AllController do
 
   # The stepper's structured picks and the flat free-text fallback both compose down to the one
   # Q->A comment Cards.answer_input/3 already records — "structured" is the input shape, not a
-  # new persistence format.
-  defp compose(%Schemas.Card{status: :needs_input} = card, %{"answers" => answers})
-       when is_list(answers) and answers != [] do
-    case Cards.latest_questions(card) do
-      nil ->
-        {:error, :invalid_request}
-
-      questions ->
-        values = answers |> Enum.with_index() |> Map.new(fn {a, i} -> {i, answer_value(a)} end)
-        {:ok, Cards.compose_answer(questions, values)}
-    end
-  end
-
-  defp compose(%Schemas.Card{status: :needs_input}, %{"answer" => answer}) when is_binary(answer) do
-    if String.trim(answer) == "", do: {:error, :invalid_request}, else: {:ok, answer}
-  end
-
-  defp compose(%Schemas.Card{status: :needs_input}, _params), do: {:error, :invalid_request}
-  defp compose(%Schemas.Card{}, _params), do: {:error, :not_needs_input}
+  # new persistence format. Cards.compose_input_answer/2 (RE529) owns the composition; this only
+  # maps params to its input.
+  defp answer_input(%{"answers" => [_ | _] = answers}), do: {:picks, Enum.map(answers, &answer_value/1)}
+  defp answer_input(%{"answer" => answer}) when is_binary(answer), do: {:text, answer}
+  defp answer_input(_params), do: nil
 
   # A missing/malformed pick composes an empty answer, exactly like a skipped step in the
   # web stepper.

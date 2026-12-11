@@ -51,7 +51,14 @@ defmodule HamacaWeb.Mcp.Tools.GetCard do
 
   def call(_user, _actor, _args), do: {:error, "ref is required: pass the card's ref, e.g. RE519."}
 
-  defp render(board, card, now) do
+  @doc """
+  The card as `get_card` shows it: header, state line (with the card's `Hamaca.Cards.version/1`
+  token, RE529), link, description, spec excerpt and recent activity. Public so the write tools
+  can answer a stale `seen` with the card as it is now. Pass a freshly loaded card with owners
+  preloaded.
+  """
+  @spec render(Schemas.Board.t(), Schemas.Card.t(), DateTime.t()) :: String.t()
+  def render(board, card, now) do
     ref = Cards.ref(board, card)
     stage = Enum.find(Boards.list_stages(board), &(&1.id == card.stage_id))
 
@@ -59,7 +66,8 @@ defmodule HamacaWeb.Mcp.Tools.GetCard do
       Enum.join(
         [
           "**#{ref} · #{card.title}** — #{Format.board_label(board)}",
-          "Stage: #{stage && stage.name} · Status: #{card.status} · Baton: #{baton(card)}",
+          "Stage: #{stage && stage.name} · Status: #{card.status} · Baton: #{baton(card)} · " <>
+            "Version: #{Cards.version(card)}",
           "Link: #{Format.card_url(board, ref)}"
         ],
         "\n"

@@ -135,6 +135,18 @@ defmodule Hamaca.Push.TriggerTest do
       refute_received {:push_delivered, "tok-alice", _}
     end
 
+    # RE529 — a user acting through Claude is still that user.
+    test "the acting user is skipped when acting via Claude" do
+      %{card: card, users: [alice, bob]} = board_with_members(2)
+      with_device(alice, "tok-alice")
+      with_device(bob, "tok-bob")
+
+      {:ok, _} = Cards.set_status(card, %{status: :in_review}, {:user, alice.id, via: :claude})
+
+      assert_received {:push_delivered, "tok-bob", _}
+      refute_received {:push_delivered, "tok-alice", _}
+    end
+
     test "the :agent actor excludes nobody" do
       %{card: card, users: [alice, bob]} = board_with_members(2)
       with_device(alice, "tok-alice")

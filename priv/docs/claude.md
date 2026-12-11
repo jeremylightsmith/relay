@@ -52,11 +52,18 @@ Claude acts as you, and only on boards you're a member of. It can:
 - show one card: its stage, status, who has the baton, a spec excerpt and recent activity;
 - add a card. Claude always asks which board and which stage it goes in, and shows you the
   title and description before adding it;
-- comment on a card.
+- comment on a card;
+- approve a card waiting on your review;
+- reject one with a note. Claude asks before rejecting, and asks for a reason if you didn't
+  give one;
+- answer a card's questions. Claude goes through them with you, then sends all the answers in
+  one reply;
+- move a card to another stage. Claude asks first, and never moves a card while an agent is
+  working it.
 
-Everything Claude adds is recorded as you, marked **via Claude** on the card. Claude can't
-approve, reject, answer questions or move cards. Ask, and it gives you the card's link so you
-can do it on the board or in the Hamaca app.
+If a card changed since Claude read it, Claude doesn't act. It shows you what changed instead.
+
+Everything Claude does is recorded as you, marked **via Claude** on the card.
 
 ## Disconnecting
 

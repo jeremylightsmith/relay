@@ -5,6 +5,7 @@ defmodule HamacaWeb.ConnectionsLiveTest do
 
   alias Hamaca.Connections
   alias Hamaca.Repo
+  alias HamacaWeb.McpAuth
   alias HamacaWeb.OAuthMetadata
   alias Schemas.OAuthGrant
 
@@ -108,7 +109,50 @@ defmodule HamacaWeb.ConnectionsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/account/connections")
 
       assert has_element?(view, "#connections-capabilities li.claude-can", "Read all 3 of your boards")
-      assert text_of(view, "#connections-cannot") == Connections.capabilities(3).cannot
+
+      assert view
+             |> render()
+             |> LazyHTML.from_fragment()
+             |> LazyHTML.query("#connections-capabilities li.claude-can")
+             |> Enum.count() ==
+               length(Connections.capabilities(3).can)
+    end
+  end
+
+  # RE529 task 4, scenario 10
+  describe "a connection made before the new abilities" do
+    test "gets them silently: the new list and copy, no cannot item, no re-consent prompt", %{conn: conn, user: user} do
+      grant = insert(:oauth_grant, user: user)
+
+      {:ok, view, _html} = live(conn, ~p"/account/connections")
+
+      assert text_of(view, "#connections-page > p") ==
+               "Talk to your boards from Claude: ask what's going on, add cards and comments, and clear what's waiting on you."
+
+      doc = view |> render() |> LazyHTML.from_fragment()
+      assert doc |> LazyHTML.query("#connections-capabilities li.claude-can") |> Enum.count() == 6
+
+      # The three new rows in card mockup 02's wording, not the consent screen's (mockup 01).
+      assert doc
+             |> LazyHTML.query("#connections-capabilities li.claude-can")
+             |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+             |> Enum.drop(3) == [
+               "Approve or reject cards waiting on your review. Claude asks before it rejects, and a rejection needs a note",
+               "Answer a card's questions. All the answers go in one reply, so the baton goes back once",
+               "Move cards to another stage, after asking you. Never while an agent is working the card"
+             ]
+
+      refute has_element?(view, "#connections-cannot")
+
+      assert has_element?(view, "#connection-#{grant.id}")
+      assert has_element?(view, "#connection-#{grant.id}-revoke")
+
+      assert text_of(view, "#connections-revoke-note") ==
+               "Revoking signs that client out immediately. Its past cards, comments, approvals and answers stay."
+
+      page_text = text_of(view, "#connections-page")
+      refute page_text =~ "re-approve"
+      refute page_text =~ "Reconnect"
     end
   end
 
@@ -154,7 +198,7 @@ defmodule HamacaWeb.ConnectionsLiveTest do
       refute has_element?(view, "#connection-#{ctx.revoked.id}")
 
       assert text_of(view, "#connections-revoke-note") ==
-               "Revoking signs that client out immediately. Its past cards and comments stay."
+               "Revoking signs that client out immediately. Its past cards, comments, approvals and answers stay."
     end
   end
 
@@ -270,7 +314,11 @@ defmodule HamacaWeb.ConnectionsLiveTest do
       {:ok, view, _html} = live(conn, ~p"/account/connections")
       view |> element("#connection-#{grant.id}-revoke") |> render_click()
 
-      assert token |> mcp_ping() |> json_response(401) == %{"error" => "unauthorized"}
+      # RE529: the revoked connection's 401 says why.
+      assert token |> mcp_ping() |> json_response(401) == %{
+               "error" => "unauthorized",
+               "error_description" => McpAuth.revoked_description()
+             }
 
       assert {:error, :invalid_grant} =
                Connections.refresh(%{"refresh_token" => refresh, "client_id" => client_id})

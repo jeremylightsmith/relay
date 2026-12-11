@@ -12,7 +12,7 @@ defmodule Hamaca.Connections do
   `Hamaca.ApiKeys`).
 
   It also owns the policy numbers (token and code TTLs, registration caps) and the one fixed
-  list of what a connection can and can't do (`capabilities/1`).
+  list of what a connection can and can't do (`capabilities/2`).
   """
 
   use Boundary, deps: [Hamaca.Accounts, Hamaca.Repo, Schemas], exports: []
@@ -103,8 +103,9 @@ defmodule Hamaca.Connections do
   @doc """
   Records `user`'s approval of `client` and issues a single-use authorization code. The
   user × client grant is upserted (a new or revoked grant gets a fresh `connected_at` and a
-  cleared `revoked_at`; a live one is left as it is). Returns the raw code; only its SHA-256
-  is stored.
+  cleared `revoked_at`; a live one is left as it is). A revoked grant's leftover tokens are
+  deleted first, in the same transaction, so reconnecting never revives an old access token
+  (`revoke_grant/2` keeps them). Returns the raw code; only its SHA-256 is stored.
   """
   @spec authorize(User.t(), OAuthClient.t(), %{
           redirect_uri: String.t(),
@@ -116,6 +117,7 @@ defmodule Hamaca.Connections do
     raw_code = random_url_safe(@code_bytes)
 
     Repo.transact(fn ->
+      purge_revoked_grant_tokens!(user, client)
       grant = upsert_grant!(user, client, now)
 
       %OAuthCode{
@@ -131,6 +133,17 @@ defmodule Hamaca.Connections do
 
       {:ok, raw_code}
     end)
+  end
+
+  # The upsert below reconnects a revoked grant in place, keeping its id — so its access tokens
+  # (kept by revoke_grant/2 for the readable 401) must go first or they would work again.
+  defp purge_revoked_grant_tokens!(user, client) do
+    Repo.delete_all(
+      from(t in OAuthToken,
+        join: g in assoc(t, :grant),
+        where: g.user_id == ^user.id and g.oauth_client_id == ^client.id and not is_nil(g.revoked_at)
+      )
+    )
   end
 
   # One statement, so two concurrent approvals can't both insert: on conflict a revoked grant
@@ -259,8 +272,13 @@ defmodule Hamaca.Connections do
   `last_used_at` (throttled by `Hamaca.Accounts.last_used_throttle_seconds/0`). Anything
   else — including `relayu_…` user tokens, `relay_…` board keys and non-binaries — is
   `:error`.
+
+  RE529: an access token that would otherwise pass but whose grant was revoked from
+  Connections is `{:error, :revoked}`, so `/mcp` can tell Claude why. The distinction lasts
+  only while the token is unexpired (≤ `access_token_ttl_seconds/0`): an expired one is plain
+  `:error`, as is a refresh token or a suspended or deleted user's token.
   """
-  @spec authenticate_access_token(term()) :: {:ok, User.t(), OAuthGrant.t()} | :error
+  @spec authenticate_access_token(term()) :: {:ok, User.t(), OAuthGrant.t()} | {:error, :revoked} | :error
   def authenticate_access_token(raw_token) when is_binary(raw_token) do
     now = now()
 
@@ -268,6 +286,9 @@ defmodule Hamaca.Connections do
       {:ok, %OAuthToken{kind: :access, grant: grant}} ->
         grant = touch_last_used(grant, now)
         {:ok, grant.user, grant}
+
+      {:revoked, %OAuthToken{kind: :access}} ->
+        {:error, :revoked}
 
       _not_authenticated ->
         :error
@@ -277,21 +298,27 @@ defmodule Hamaca.Connections do
   def authenticate_access_token(_raw_token), do: :error
 
   # The checks every presented token must pass regardless of kind: shape, a known prefix, the
-  # constant-time hash compare, not expired, a grant that hasn't been revoked, and a user who
-  # isn't a deleted account's tombstone (RE509) or suspended (RE510). Suspension is checked at
-  # read time and revokes nothing, so undoing it restores the same grant.
+  # constant-time hash compare, not expired, a user who isn't a deleted account's tombstone
+  # (RE509) or suspended (RE510), and a grant that hasn't been revoked. Suspension is checked at
+  # read time and revokes nothing, so undoing it restores the same grant. A token failing ONLY
+  # the last check is `{:revoked, token}` (RE529) — expiry comes first, so an expired token of a
+  # revoked grant is plain `:error`.
   defp verify_token(raw_token, now) do
     with [@token_sentinel, prefix, secret] <- String.split(raw_token, "_", parts: 3),
          %OAuthToken{} = token <- get_token_by_prefix(prefix),
          true <- Plug.Crypto.secure_compare(sha256_hex(secret), token.token_hash),
          true <- future?(token.expires_at, now),
-         nil <- token.grant.revoked_at,
-         false <- User.suspended?(token.grant.user) do
+         false <- User.suspended?(token.grant.user),
+         :live <- grant_status(token) do
       {:ok, token}
     else
+      {:revoked, %OAuthToken{}} = revoked -> revoked
       _invalid -> :error
     end
   end
+
+  defp grant_status(%OAuthToken{grant: %OAuthGrant{revoked_at: nil}}), do: :live
+  defp grant_status(%OAuthToken{} = token), do: {:revoked, token}
 
   defp get_token_by_prefix(prefix) do
     Repo.one(
@@ -325,8 +352,11 @@ defmodule Hamaca.Connections do
   end
 
   @doc """
-  Disconnects one of `user`'s grants: stamps `revoked_at` and deletes its tokens and codes. A
-  grant that isn't the user's is `{:error, :not_found}`.
+  Disconnects one of `user`'s grants: stamps `revoked_at` and deletes its refresh tokens and
+  codes. Its access tokens stay (RE529) so a client presenting one gets `{:error, :revoked}`
+  from `authenticate_access_token/1` — they never authenticate (the grant is revoked), expire
+  within `access_token_ttl_seconds/0`, are swept by the next mint, and `authorize/3` purges them
+  on reconnect. A grant that isn't the user's is `{:error, :not_found}`.
   """
   @spec revoke_grant(User.t(), integer()) :: :ok | {:error, :not_found}
   def revoke_grant(%User{} = user, grant_id) when is_integer(grant_id) do
@@ -337,27 +367,44 @@ defmodule Hamaca.Connections do
 
         grant ->
           grant |> Ecto.Changeset.change(revoked_at: grant.revoked_at || now()) |> Repo.update!()
-          delete_grant_tokens(grant)
+          Repo.delete_all(from(t in OAuthToken, where: t.grant_id == ^grant.id and t.kind == :refresh))
           Repo.delete_all(from(c in OAuthCode, where: c.grant_id == ^grant.id))
           :ok
       end
     end)
   end
 
+  @capability_surfaces [:consent, :connections]
+
+  @doc "The surfaces `capabilities/2` words its bullets for."
+  @spec capability_surfaces() :: [:consent | :connections]
+  def capability_surfaces, do: @capability_surfaces
+
   @doc """
-  What a connection can and can't do — the ONE definition of the consent bullets, rendered by
-  the consent screen and the Connections page. `board_count` phrases the read bullet. `can` is
-  read, (RE520) add cards and comment, each tagged with a `key` (`:read | :add_cards | :comment`)
+  What a connection can do — the ONE definition of the consent bullets, rendered by the consent
+  screen and the Connections page. `board_count` phrases the read bullet. `can` is read, (RE520)
+  add cards and comment, and (RE529) approve/reject, answer and move, each tagged with a `key`
   the web layer maps to its icon — an icon class is presentation, and Tailwind only generates
-  the classes it finds under `lib/hamaca_web`; `recorded` is the line saying every action is recorded as
-  the user, marked "via Claude".
+  the classes it finds under `lib/hamaca_web`; `recorded` is the line saying every action is
+  recorded as the user, marked "via Claude". Existing grants pick up new abilities silently:
+  there is no per-grant copy and no re-consent.
+
+  `surface` (one of `capability_surfaces/0`, default `:consent`) picks the wording of the three
+  RE529 abilities: the consent screen's (card mockup 01) or the Connections page's (mockup 02).
+  Every other bullet, the keys and their order are the same on both.
   """
-  @spec capabilities(non_neg_integer()) :: %{
-          can: [%{key: :read | :add_cards | :comment, title: String.t(), detail: String.t()}],
-          cannot: String.t(),
+  @spec capabilities(non_neg_integer(), :consent | :connections) :: %{
+          can: [
+            %{
+              key: :read | :add_cards | :comment | :approve_reject | :answer | :move,
+              title: String.t(),
+              detail: String.t()
+            }
+          ],
           recorded: String.t()
         }
-  def capabilities(board_count) when is_integer(board_count) and board_count >= 0 do
+  def capabilities(board_count, surface \\ :consent)
+      when is_integer(board_count) and board_count >= 0 and surface in @capability_surfaces do
     %{
       can: [
         %{
@@ -367,11 +414,51 @@ defmodule Hamaca.Connections do
         },
         %{key: :add_cards, title: "Add cards", detail: " after asking you which board and stage"},
         %{key: :comment, title: "Comment on cards", detail: ""}
+        | Enum.map([:approve_reject, :answer, :move], &decision_capability(&1, surface))
       ],
-      cannot: "Claude can't approve, reject, answer questions or move cards. Those stay with you in Hamaca.",
       recorded: ~s(Everything Claude does is recorded as you, marked "via Claude".)
     }
   end
+
+  # RE529's three abilities, worded per surface: the consent screen (mockup 01) explains what
+  # granting allows; the Connections page (mockup 02) restates it for a connection already made.
+  defp decision_capability(:approve_reject, :consent),
+    do: %{
+      key: :approve_reject,
+      title: "Approve or reject cards",
+      detail: " that are waiting on your review. Claude shows you the card and asks before it rejects."
+    }
+
+  defp decision_capability(:approve_reject, :connections),
+    do: %{
+      key: :approve_reject,
+      title: "Approve or reject",
+      detail: " cards waiting on your review. Claude asks before it rejects, and a rejection needs a note"
+    }
+
+  defp decision_capability(:answer, :consent),
+    do: %{key: :answer, title: "Answer a card's questions", detail: " and hand the baton back to the agent"}
+
+  defp decision_capability(:answer, :connections),
+    do: %{
+      key: :answer,
+      title: "Answer a card's questions",
+      detail: ". All the answers go in one reply, so the baton goes back once"
+    }
+
+  defp decision_capability(:move, :consent),
+    do: %{
+      key: :move,
+      title: "Move cards between stages",
+      detail: ", after asking you. Never while an agent is working the card."
+    }
+
+  defp decision_capability(:move, :connections),
+    do: %{
+      key: :move,
+      title: "Move cards",
+      detail: " to another stage, after asking you. Never while an agent is working the card"
+    }
 
   defp read_boards_title(0), do: "Read your boards"
   defp read_boards_title(1), do: "Read your 1 board"
