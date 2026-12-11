@@ -23,7 +23,7 @@ abstract class IconBadge {
 /// channel in ios/Runner/AppDelegate.swift. iOS-only; a no-op elsewhere
 /// (Android launcher badges are out of scope, and the test host has no OS).
 ///
-/// Unlike `IosPushPlatform` it installs **no** method-call handler — a channel
+/// Unlike `ChannelPushPlatform` it installs **no** method-call handler — a channel
 /// has exactly one, and a second would steal push taps — so it is safe to build
 /// any number of times.
 class ChannelIconBadge implements IconBadge {

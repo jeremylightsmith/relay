@@ -32,6 +32,7 @@ flowchart LR
     google["Google OAuth"]
     apple["Sign in with Apple"]
     apns["APNs push"]
+    fcm["FCM push"]
     browser <--> web
     mobile <-- "/api/all + embedded LiveView" --> web
     agents -- "board-key REST /api" --> web
@@ -41,6 +42,7 @@ flowchart LR
     web --> google
     web --> apple
     domain --> apns
+    domain --> fcm
 ```
 
 Three layers, enforced by the `boundary` compiler: **`HamacaWeb`** (LiveViews + REST

@@ -85,7 +85,7 @@ class _RelayAppState extends ConsumerState<RelayApp> {
   }
 
   Future<void> _wirePush() async {
-    // The shared singleton — never `IosPushPlatform()` here: a second instance
+    // The shared singleton — never a new `ChannelPushPlatform` here: a second instance
     // would re-install the `relay/push` MethodCallHandler and steal taps.
     final platform = ref.read(pushPlatformProvider);
     // RE376: one handler for both paths — it switches boards when the push is
@@ -98,7 +98,7 @@ class _RelayAppState extends ConsumerState<RelayApp> {
     // Cold: the app was launched *by* a tap. Fire it at the router now, even if auth
     // is still restoring — the redirect holds it until there is somewhere to land.
     // Best-effort like the rest of push: a platform with no `relay/push` channel
-    // (Android until RE528) throws MissingPluginException here (RE485).
+    // (anything but iOS and Android) throws MissingPluginException here (RE485).
     final Map<String, dynamic>? cold;
     try {
       cold = await platform.initialNotification();

@@ -28,6 +28,12 @@ for d in mdpi:108:48 hdpi:162:72 xhdpi:216:96 xxhdpi:324:144 xxxhdpi:432:192; do
   png android-monochrome "$adaptive" "$E/android/mipmap-$name/ic_launcher_monochrome.png"
   png favicon "$legacy" "$E/android/mipmap-$name/ic_launcher.png"
 done
+# Status-bar notification icon (24dp): white on transparency, so `png`, never `opaque` (RE528).
+for d in mdpi:24 hdpi:36 xhdpi:48 xxhdpi:72 xxxhdpi:96; do
+  IFS=: read -r name px <<<"$d"
+  mkdir -p "$E/android/drawable-$name"
+  png notification-icon "$px" "$E/android/drawable-$name/ic_stat_hamaca.png"
+done
 opaque app-icon 512 "$E/android/play-store-512.png" "#FFFFFF"
 png splash-mark-android12 960 "$E/android/splash-mark-android12.png"
 # Play feature graphic (1024x500): rendered at the SVG's own size, like og-image below.

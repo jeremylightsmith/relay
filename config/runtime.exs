@@ -114,6 +114,8 @@ if config_env() != :test do
 end
 
 if config_env() == :prod do
+  require Logger
+
   database_url =
     System.get_env("DATABASE_URL") ||
       raise """
@@ -154,13 +156,49 @@ if config_env() == :prod do
   tigris_endpoint =
     URI.parse(System.get_env("AWS_ENDPOINT_URL_S3") || "https://fly.storage.tigris.dev")
 
-  # Push (RLY-81). Only switch to the real APNs adapter when the credentials are
-  # actually present — a prod boot without them keeps the Log adapter rather than
-  # crashing the release. Secrets come from `fly secrets set`.
+  # Push (RLY-81, RE528). Prod always delivers through the per-platform Router; each
+  # platform's credentials are set only when present, and a platform without them is logged,
+  # not sent — a prod boot missing one provider's secrets never crashes the release and keeps
+  # delivering to the other. Secrets come from `fly secrets set`. No JSON parsing here: the FCM
+  # service account is decoded from base64 only, and `Hamaca.Push.Delivery.FCM.Auth` parses it.
   apns_key = System.get_env("APNS_KEY_P8")
   apns_key_id = System.get_env("APNS_KEY_ID")
   apns_team_id = System.get_env("APNS_TEAM_ID")
   apns_topic = System.get_env("APNS_TOPIC")
+
+  apns =
+    if apns_key && apns_key_id && apns_team_id && apns_topic do
+      [
+        key: apns_key,
+        key_id: apns_key_id,
+        team_id: apns_team_id,
+        topic: apns_topic,
+        env: System.get_env("APNS_ENV", "sandbox")
+      ]
+    else
+      Logger.warning("[push] APNs credentials absent — iOS pushes are logged, not sent")
+      []
+    end
+
+  fcm =
+    case System.get_env("FCM_SERVICE_ACCOUNT_JSON_BASE64") do
+      nil ->
+        Logger.warning("[push] FCM credentials absent — Android pushes are logged, not sent")
+        []
+
+      encoded ->
+        case Base.decode64(String.trim(encoded)) do
+          {:ok, json} ->
+            [service_account_json: json]
+
+          :error ->
+            Logger.warning(
+              "[push] FCM_SERVICE_ACCOUNT_JSON_BASE64 is not valid base64 — Android pushes are logged, not sent"
+            )
+
+            []
+        end
+    end
 
   config :ex_aws, :s3,
     scheme: "#{tigris_endpoint.scheme}://",
@@ -172,22 +210,7 @@ if config_env() == :prod do
     secret_access_key: System.get_env("AWS_SECRET_ACCESS_KEY"),
     region: "auto"
 
-  if apns_key && apns_key_id && apns_team_id && apns_topic do
-    config :hamaca, Hamaca.Push,
-      adapter: Hamaca.Push.Delivery.APNS,
-      async: true,
-      apns: [
-        key: apns_key,
-        key_id: apns_key_id,
-        team_id: apns_team_id,
-        topic: apns_topic,
-        env: System.get_env("APNS_ENV", "sandbox")
-      ]
-  else
-    require Logger
-
-    Logger.warning("[push] APNs credentials absent — falling back to the Log delivery adapter")
-  end
+  config :hamaca, Hamaca.Push, adapter: Hamaca.Push.Delivery.Router, async: true, apns: apns, fcm: fcm
 
   # Sign in with Apple token revoke at account deletion (RE509). Each key is set only when its
   # env var is present; without the three secrets, deleting an Apple account fails closed

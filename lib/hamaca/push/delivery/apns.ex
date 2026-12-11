@@ -8,7 +8,7 @@ defmodule Hamaca.Push.Delivery.APNS do
   (`Hamaca.Push.Delivery.APNS.JWT`).
 
   Sent with `Req` over `Hamaca.Push.APNSFinch`, a dedicated HTTP/2 Finch pool —
-  APNs is HTTP/2-only, and we stay Req-first rather than adding pigeon/FCM.
+  APNs is HTTP/2-only, and we stay Req-first with no push framework.
   Tests inject a `Req.Test` plug via `:apns_req_options`, mirroring
   `Hamaca.Accounts.GoogleTokenValidator`, so the suite never contacts Apple,
   and pass their APNs credentials to `deliver/3` directly rather than writing them into
@@ -24,6 +24,7 @@ defmodule Hamaca.Push.Delivery.APNS do
 
   alias Hamaca.Push
   alias Hamaca.Push.Delivery.APNS.JWT
+  alias Schemas.DeviceToken
 
   require Logger
 
@@ -33,10 +34,10 @@ defmodule Hamaca.Push.Delivery.APNS do
   @prunable_400_reasons ~w(BadDeviceToken DeviceTokenNotForTopic)
 
   @impl Hamaca.Push.Delivery
-  def deliver(token, payload), do: deliver(token, payload, Push.config().apns)
+  def deliver(%DeviceToken{token: token}, payload), do: deliver(token, payload, Push.config().apns)
 
   @doc """
-  Sends `payload` to `token` using `apns_config` (`[key:, key_id:, team_id:, topic:, env:]`).
+  Sends `payload` to the APNs device `token` (a string) using `apns_config` (`[key:, key_id:, team_id:, topic:, env:]`).
 
   The config is an argument, never an application-env read (ADR 0009 rule 1): `deliver/2` — the
   `Hamaca.Push.Delivery` callback — resolves it once at the boundary from `Hamaca.Push.config/0`,

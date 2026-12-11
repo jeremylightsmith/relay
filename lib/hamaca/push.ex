@@ -3,9 +3,16 @@ defmodule Hamaca.Push do
   Push notifications (RLY-81, brief §06): the reason Hamaca is on the phone.
 
   Owns registered devices (`Schemas.DeviceToken`), the recipient fan-out, the
-  APNs payload, and the delivery adapter seam (`Hamaca.Push.Delivery`). A member who
+  per-platform payloads, and the delivery adapter seam (`Hamaca.Push.Delivery`). A member who
   muted a board (RE406, `Membership.muted`) gets no alert push for it but still gets the
   browser broadcast.
+
+  **Payloads are built per device, by platform (RE528).** The adapter is handed the whole
+  `%Schemas.DeviceToken{}` and a payload already shaped for it: the APNs payload for `:ios`,
+  an FCM HTTP v1 `%{"message" => …}` body for `:android` (every `data` value a string, the
+  shade icon/tint/channel from `android_notification/0`). Badge-only pushes go to `:ios`
+  devices only — Android has no app-icon badge to keep fresh — and that filter lives here, not
+  in an adapter.
 
   **`Push` does not count the app-icon badge.** Every entry point that builds an APNs
   payload takes a required `badge_fun: (User.t() -> non_neg_integer())` option and stamps
@@ -47,12 +54,21 @@ defmodule Hamaca.Push do
   @notification_statuses Card.awaiting_human_statuses()
 
   @doc """
-  The push-worthy card statuses: entering one of these notifies the board's humans (APNs and
-  the browser). This *is*
+  The push-worthy card statuses: entering one of these notifies the board's humans (the device push
+  and the browser). This *is*
   `Schemas.Card.awaiting_human_statuses/0` — the push policy reuses the awaiting-human set — and
   the web layer's toast templates iterate over it.
   """
   def notification_statuses, do: @notification_statuses
+
+  @android_notification %{"icon" => "ic_stat_hamaca", "color" => "#1A6EFF", "channel_id" => "needs_you"}
+
+  @doc """
+  The `android.notification` block of every FCM alert (RE528): the white `ic_stat_hamaca`
+  shade icon, tinted brand blue, posted on the `needs_you` channel. The one server spelling of
+  these literals; the Android app declares the matching drawable, color and channel.
+  """
+  def android_notification, do: @android_notification
 
   @pubsub Hamaca.PubSub
 
@@ -117,7 +133,8 @@ defmodule Hamaca.Push do
       adapter: Keyword.get(env, :adapter, Hamaca.Push.Delivery.Log),
       async: Keyword.get(env, :async, true),
       task_supervisor: Keyword.get(env, :task_supervisor, Hamaca.Push.TaskSupervisor),
-      apns: Keyword.get(env, :apns, [])
+      apns: Keyword.get(env, :apns, []),
+      fcm: Keyword.get(env, :fcm, [])
     }
   end
 
@@ -132,7 +149,7 @@ defmodule Hamaca.Push do
   rather than being logged and swallowed by the dispatched task.
 
   A member who muted the board (RE406, `Membership.muted`) still gets the browser
-  broadcast but no APNs push for it.
+  broadcast but no device push (APNs or FCM) for it.
 
   **Fire-and-forget.** Always returns `:ok` immediately and never raises into the
   caller: the recipient query and the network call run under
@@ -173,7 +190,8 @@ defmodule Hamaca.Push do
 
   @doc """
   The silent, badge-only push (RE496): delivers `%{"aps" => %{"badge" => badge_fun.(user)}}`
-  to every device token of every user `target` resolves to. No alert, no sound, no deep-link
+  to every **iOS** device of every user `target` resolves to — Android devices are skipped
+  (RE528). No alert, no sound, no deep-link
   keys, and mute does not suppress it: the number must stay right even for a muted board.
   Nothing is broadcast on the browser-notification topic.
 
@@ -194,13 +212,13 @@ defmodule Hamaca.Push do
 
   defp deliver_badges(target, badge_fun, config) do
     for %User{} = user <- badge_users(target) do
-      case device_tokens(user) do
+      case devices(user, platform: :ios) do
         [] ->
           :ok
 
-        tokens ->
+        devices ->
           payload = %{"aps" => %{"badge" => badge_fun.(user)}}
-          Enum.each(tokens, &config.adapter.deliver(&1, payload))
+          Enum.each(devices, &config.adapter.deliver(&1, payload))
       end
     end
   end
@@ -244,34 +262,35 @@ defmodule Hamaca.Push do
   end
 
   # One message per event (one `id`, shared by every recipient and both channels): the
-  # browser broadcast goes to every recipient; APNs only to those with device tokens
-  # who have not muted this board (RE406, `Membership.muted`).
+  # browser broadcast goes to every recipient; the device push only to those with device
+  # tokens who have not muted this board (RE406, `Membership.muted`).
   defp notify(%Card{} = card, actor, badge_fun, config) do
     board = Repo.get!(Board, card.board_id)
     message = message(card, board)
 
     for %Membership{user: user} = membership <- recipients(board, actor) do
       Phoenix.PubSub.broadcast(@pubsub, user_topic(user.id), {:browser_notification, message})
-      if !membership.muted, do: deliver_apns(user, message, badge_fun, config)
+      if !membership.muted, do: deliver_alert(user, message, badge_fun, config)
     end
 
     :ok
   end
 
-  defp deliver_apns(%User{} = user, message, badge_fun, config) do
-    case device_tokens(user) do
+  defp deliver_alert(%User{} = user, message, badge_fun, config) do
+    case devices(user) do
       [] ->
         :ok
 
-      tokens ->
-        payload = payload(message, badge_fun.(user))
-        Enum.each(tokens, &config.adapter.deliver(&1, payload))
+      devices ->
+        badge = badge_fun.(user)
+        Enum.each(devices, &config.adapter.deliver(&1, payload(&1, message, badge)))
     end
   end
 
   @doc """
   The notification for `card` (status `:needs_input` / `:in_review`) on `board` — the one
-  copy both channels carry: the browser broadcast verbatim, and APNs via `payload/2`.
+  copy both channels carry: the browser broadcast verbatim, and the device push via the
+  per-platform payload (APNs for iOS, FCM for Android).
   `id` is unique per call, so build it once per event and share it across recipients
   (the client's multi-tab de-dup key).
   """
@@ -298,7 +317,7 @@ defmodule Hamaca.Push do
   #
   # Returns the **memberships** (with `:user` preloaded), one per user, so `notify/3`
   # can read `muted` off the row. Muted members are deliberately kept: they still get
-  # the browser broadcast — only APNs is skipped (RE406). `board_members` has no unique
+  # the browser broadcast — only the device push is skipped (RE406). `board_members` has no unique
   # `(board_id, user_id)` index, so de-dup on `user_id`; `Boards.set_muted/3` writes
   # every row a user has on the board, so whichever row survives carries the same flag.
   defp recipients(%Board{} = board, actor) do
@@ -316,13 +335,13 @@ defmodule Hamaca.Push do
     |> Enum.uniq_by(& &1.user_id)
   end
 
-  defp device_tokens(%User{id: user_id}) do
-    Repo.all(from d in DeviceToken, where: d.user_id == ^user_id, select: d.token)
+  defp devices(%User{id: user_id}, filters \\ []) do
+    Repo.all(from d in DeviceToken, where: d.user_id == ^user_id, where: ^filters)
   end
 
   # The APNs payload (RLY-81 spec §5). `card_ref` + `board_slug` are the deep-link
   # keys the app routes on: the web opens a card at /board/:slug?card=:ref.
-  defp payload(message, badge) do
+  defp payload(%DeviceToken{platform: :ios}, message, badge) do
     %{
       "aps" => %{
         "alert" => %{"title" => message.title, "body" => message.body},
@@ -332,6 +351,23 @@ defmodule Hamaca.Push do
       "card_ref" => message.card_ref,
       "board_slug" => message.board_slug,
       "kind" => message.kind
+    }
+  end
+
+  # The FCM HTTP v1 message (RE528). Android has no badge, so `badge` is unused; the
+  # deep-link keys ride in `data`, where FCM requires every value to be a string.
+  defp payload(%DeviceToken{platform: :android, token: token}, message, _badge) do
+    %{
+      "message" => %{
+        "token" => token,
+        "notification" => %{"title" => message.title, "body" => message.body},
+        "data" => %{
+          "card_ref" => message.card_ref,
+          "board_slug" => message.board_slug,
+          "kind" => message.kind
+        },
+        "android" => %{"priority" => "HIGH", "notification" => @android_notification}
+      }
     }
   end
 

@@ -52,6 +52,11 @@ config :hamaca, :apple_keys_req_options, plug: {Req.Test, Hamaca.Accounts.AppleT
 # /auth/token and /auth/revoke calls hit an in-process stub instead of real Apple.
 config :hamaca, :apple_revoke_req_options, plug: {Req.Test, Hamaca.Accounts.AppleRevoker.Apple}
 
+# FCM adapter tests (RE528): one Req.Test plug for the OAuth token grant, one for the send, so
+# the suite never contacts Google.
+config :hamaca, :fcm_auth_req_options, plug: {Req.Test, Hamaca.Push.Delivery.FCM.Auth}
+config :hamaca, :fcm_req_options, plug: {Req.Test, Hamaca.Push.Delivery.FCM}
+
 # Native-auth Google token validator: static dummy client id + a Req.Test plug
 # so GoogleTokenValidator hits an in-process stub instead of real Google.
 config :hamaca, :google_client_id, "test-google-client-id"

@@ -115,6 +115,10 @@ def main():
     write("android-foreground.svg", svg(full, scale=0.56))
     write("android-background.svg", svg("", bg=WHITE))
     write("android-monochrome.svg", svg(mark(WHITE, WHITE, WHITE, SEAM_W_SMALL, ROPE_W_SMALL), scale=0.56))
+    # Android status-bar notification icon (ic_stat_hamaca, RE528): Android keeps only the alpha
+    # channel, so it is the all-white mark on transparency with the heavy small-size seams, padded
+    # 2dp inside its 24dp canvas (20/24 = 0.83).
+    write("notification-icon.svg", svg(mark(WHITE, WHITE, WHITE, SEAM_W_SMALL, ROPE_W_SMALL), scale=0.83))
     # Android 12+ splash, icon without background: it must fit a circle 2/3 of the canvas, and the
     # adaptive-icon scale leaves the mark ~48% wide, i.e. ~72% of that circle (RE485 mockup).
     write("splash-mark-android12.svg", svg(full, scale=0.56))

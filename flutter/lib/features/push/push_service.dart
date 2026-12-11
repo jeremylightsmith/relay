@@ -10,8 +10,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../auth/http_providers.dart';
 import 'push_platform.dart';
 
-/// Owns the device-token lifecycle: OS permission → APNs token → register with
-/// the backend; and on sign-out, unregister.
+/// Owns the device-token lifecycle: OS permission → APNs/FCM token → register
+/// with the backend as the platform's `apiPlatform`; and on sign-out, unregister.
 ///
 /// A plain injectable class (not a Notifier) so tests construct it directly with
 /// a fake platform and a dio adapter — the repo's structural-seam convention.
@@ -24,10 +24,10 @@ class PushService {
   final Dio _dio;
   String? _token;
 
-  /// The registered APNs device token, or null when push is not enabled.
+  /// The registered push token, or null when push is not enabled.
   String? get token => _token;
 
-  /// Asks iOS for permission and, if granted, registers the resulting device
+  /// Asks the OS for permission and, if granted, registers the resulting device
   /// token with the backend. Returns whether push is now enabled. Never throws:
   /// push is best-effort and must not break sign-in.
   Future<bool> enable() async {
@@ -41,7 +41,7 @@ class PushService {
     }
   }
 
-  /// Registers the device token when iOS has **already** authorized push — no
+  /// Registers the device token when the OS has **already** authorized push — no
   /// prompt, no dialog. Returns whether a token was registered. Never throws.
   ///
   /// This is the other half of the AUTH-03 skip (RLY-84 §2). [enable] only runs on
@@ -64,7 +64,7 @@ class PushService {
   Future<bool> _register(String token) async {
     final resp = await _dio.post(
       '/api/all/devices',
-      data: {'token': token, 'platform': 'ios'},
+      data: {'token': token, 'platform': _platform.apiPlatform},
     );
 
     final ok = resp.statusCode == 201 || resp.statusCode == 200;
@@ -85,13 +85,15 @@ class PushService {
   }
 }
 
-/// The one PushPlatform instance. Must be a singleton: IosPushPlatform's
-/// constructor installs the `relay/push` MethodCallHandler, and a channel has
-/// exactly one — a second instance would silently steal tap delivery from the
-/// first.
-final pushPlatformProvider = Provider<PushPlatform>((ref) => IosPushPlatform());
+/// The one PushPlatform instance, picked by OS (RE528). Must be a singleton:
+/// ChannelPushPlatform's constructor installs the `relay/push` MethodCallHandler,
+/// and a channel has exactly one — a second instance would silently steal tap
+/// delivery from the first.
+final pushPlatformProvider = Provider<PushPlatform>(
+  (ref) => pushPlatformFor(defaultTargetPlatform),
+);
 
-/// The app's PushService, on the shared iOS channel and the session-carrying dio.
+/// The app's PushService, on the shared push channel and the session-carrying dio.
 final pushServiceProvider = Provider<PushService>((ref) {
   return PushService(
     platform: ref.watch(pushPlatformProvider),

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand blue: tints the ic_stat_hamaca small icon and the app name in the shade (RE528).
+         Must equal Hamaca.Push.android_notification()["color"] (pinned by
+         test/hamaca/push/android_resources_test.exs). -->
+    <color name="hamaca_blue">#1A6EFF</color>
+</resources>

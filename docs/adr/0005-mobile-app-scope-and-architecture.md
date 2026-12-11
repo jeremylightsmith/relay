@@ -83,11 +83,14 @@ placement rule is in [ADR 0001](0001-client-architecture.md) and `AGENTS.md`.
 - One card is one push. Tapping it opens that card, never a generic inbox.
 - Quiet hours rely on the OS's Do Not Disturb; there are no in-app notification settings
   beyond per-board mute.
+- Android push is built over FCM HTTP v1 (RE528): the same alert push lands in the shade
+  with the `ic_stat_hamaca` icon tinted brand blue, and tapping it opens the card. Android
+  has no app-icon badge, so it gets no badge-only pushes.
 
 ### Decided, not yet built
 
 A native spec sheet, a native pinch-zoom screenshot viewer, @mentions in comments and their
-push, collapsing bursts into one "N cards need you" push, Android, and later a biometric gate
+push, collapsing bursts into one "N cards need you" push, and later a biometric gate
 on approve, widgets, and an offline action queue.
 
 ## The native API
@@ -105,7 +108,7 @@ Human-authed, and never the agent board-key `/api`. Full detail is in
 `/api/all` (the session cookie for device registration, the `relayu_` user API token for the
 rest):
 
-- `POST /devices`
+- `POST /devices` (body `token`, optional `platform` `ios|android`, default `ios`)
 - `DELETE /devices/:token`
 - `POST /cards`
 - `GET /feed`

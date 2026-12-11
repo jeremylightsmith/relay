@@ -33,7 +33,10 @@ constants at the top of `make_icons.py` (or replace `source/hamaca-icon.svg` and
   `splash-mark-android12.png` (960×960, the colour mark on transparency for the Android 12+ splash
   circle, no icon background); `feature-graphic.png` (1024×500, the Google Play feature graphic:
   og-image's lockup of the colour mark, **Hamaca** in ink and *Hammock Driven Development* in
-  violet on white, centred with ~88px clear at the sides).
+  violet on white, centred with ~88px clear at the sides); `drawable-*dpi/ic_stat_hamaca.png`
+  (24/36/48/72/96 px, the status-bar notification icon: the all-white heavy-seam mark padded inside
+  24dp on transparency, since Android keeps only its alpha. The app copies these into
+  `flutter/android/app/src/main/res/` and tints them brand blue).
 - `web/`: `favicon.svg`, `favicon-16/32/48.png`, `favicon.ico`, `apple-touch-icon.png` (180),
   `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, and `og-image.png` (1200×630 share card).
 - `brand/`: the mark alone on transparency, in color (for light backgrounds), white, and a solid

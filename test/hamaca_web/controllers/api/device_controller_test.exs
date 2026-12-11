@@ -20,6 +20,39 @@ defmodule HamacaWeb.Api.DeviceControllerTest do
       assert device.platform == :ios
     end
 
+    test "registers an Android device with platform :android", %{conn: conn, user: user} do
+      conn = post(conn, ~p"/api/all/devices", %{"token" => "fcm-tok-1", "platform" => "android"})
+
+      assert json_response(conn, 201) == %{"ok" => true}
+      assert device = Hamaca.Repo.get_by(DeviceToken, token: "fcm-tok-1")
+      assert device.user_id == user.id
+      assert device.platform == :android
+    end
+
+    test "defaults a registration without a platform to :ios", %{conn: conn} do
+      conn = post(conn, ~p"/api/all/devices", %{"token" => "tok-old"})
+
+      assert json_response(conn, 201) == %{"ok" => true}
+      assert Hamaca.Repo.get_by(DeviceToken, token: "tok-old").platform == :ios
+    end
+
+    test "422s an unsupported platform and stores nothing", %{conn: conn} do
+      conn = post(conn, ~p"/api/all/devices", %{"token" => "tok-w", "platform" => "windows"})
+
+      assert json_response(conn, 422) == %{"error" => "unsupported platform"}
+      assert Hamaca.Repo.aggregate(DeviceToken, :count) == 0
+    end
+
+    test "re-registering an iOS token as android switches its platform", %{conn: conn, user: user} do
+      {:ok, _} = Push.register_device(user, "tok-switch", :ios)
+
+      conn = post(conn, ~p"/api/all/devices", %{"token" => "tok-switch", "platform" => "android"})
+
+      assert json_response(conn, 201) == %{"ok" => true}
+      assert Hamaca.Repo.aggregate(DeviceToken, :count) == 1
+      assert Hamaca.Repo.get_by(DeviceToken, token: "tok-switch").platform == :android
+    end
+
     test "is idempotent for a repeated registration", %{conn: conn} do
       post(conn, ~p"/api/all/devices", %{"token" => "tok-abc"})
       conn = post(conn, ~p"/api/all/devices", %{"token" => "tok-abc"})

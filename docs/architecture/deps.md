@@ -128,15 +128,27 @@ flowchart LR
 | `ecto_sql` + `postgrex` | persistence |
 | `bandit` | HTTP server |
 | `boundary` | compile-time layer enforcement (ADR 0002) |
-| `req` (+ its `finch`) | the only sanctioned HTTP client; a dedicated h2 Finch pool exists for APNs |
+| `req` (+ its `finch`) | the only sanctioned HTTP client; a dedicated h2 Finch pool exists for APNs (FCM uses Req's default pool) |
 | `swoosh` | billing emails (RE464) through `Hamaca.Mailer`; Resend adapter in prod over `Swoosh.ApiClient.Req` (no hackney), Local + `/dev/mailbox` in dev, Test adapter in test |
 | `ueberauth` + `ueberauth_google` | Google sign-in |
-| `jose` | APNs JWT signing; Apple identity-token verification |
+| `jose` | APNs JWT signing; the FCM service-account JWT (RS256) for the OAuth token grant; Apple identity-token verification |
 | `esbuild`, `tailwind` (+ daisyUI in `assets/`) | asset pipeline; daisyUI is the component kit |
 | `heroicons` | the `<.icon>` component |
 | `lazy_html` | test-side HTML assertions |
 | `phoenix_live_dashboard`, `telemetry_*` | ops visibility |
 | `credo`, `styler`, `sobelow`, `mix_audit` | the `mix precommit` gate |
+
+## Android (Gradle)
+
+The Flutter app's Android-only native dependencies, declared in `flutter/android/` (Dart deps
+live in `flutter/pubspec.yaml`).
+
+| Dep | Version | Why we have it |
+| --- | --- | --- |
+| `com.google.gms.google-services` (Gradle plugin) | 4.6.0 | reads `app/google-services.json` into the FirebaseApp config. Declared `apply false` in `settings.gradle.kts` and applied by `app/build.gradle.kts` **only when that file exists**, so the APK builds without it (no FirebaseApp, so the `relay/push` channel reports no token) |
+| `com.google.firebase:firebase-bom` | 35.3.0 | pins the Firebase library versions |
+| `com.google.firebase:firebase-messaging` | (BoM) | Android push (RE528): the FCM token and `HamacaMessagingService` for foreground pushes, behind the native `relay/push` MethodChannel in `MainActivity.kt`. Native on purpose, not the `firebase_messaging` Flutter plugin |
+| `androidx.core:core-ktx` | 1.17.0 | `NotificationCompat` / `NotificationManagerCompat` / `ContextCompat` for the channel, permission check and foreground notification |
 
 ## Vendored libraries
 
@@ -160,10 +172,12 @@ outside the `boundary` graph — `boundary` governs modules inside this project 
 | Google OAuth | web sign-in + native token validation | |
 | Sign in with Apple | native iOS sign-in; identity tokens verified against Apple's JWKS (appleid.apple.com/auth/keys) | iOS only, no caching |
 | APNs | iOS push | h2-only, hence the dedicated Finch pool |
+| FCM HTTP v1 (Firebase Cloud Messaging) | Android push (RE528) | HTTP/1.1 on Req's default pool; OAuth2 access token from the service account at `oauth2.googleapis.com/token`, cached ~1h |
 | App Store / TestFlight | mobile shell distribution | crash-feedback fetch script (RLY-99) |
 | GitHub (`gh`) | PRs + squash-merge in the Code stage | driven by the runner, not the app |
 | Anthropic (`claude` CLI) | every agent node | runs on the developer machine, not on Fly |
 
 ---
-*Sources of truth: `mix.exs`, `vendor/dagre_ex/mix.exs`, `lib/hamaca.ex` / `lib/hamaca_web.ex` / `lib/schemas.ex`
+*Sources of truth: `mix.exs`, `vendor/dagre_ex/mix.exs`, `flutter/android/settings.gradle.kts` /
+`flutter/android/app/build.gradle.kts`, `lib/hamaca.ex` / `lib/hamaca_web.ex` / `lib/schemas.ex`
 (`use Boundary` declarations), `fly.toml`, `assets/css/app.css`.*

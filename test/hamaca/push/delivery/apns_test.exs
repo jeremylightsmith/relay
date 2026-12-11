@@ -207,6 +207,6 @@ defmodule Hamaca.Push.Delivery.APNSTest do
   # the delegation compiles and fails the way a mis-configured production would — it must not
   # raise a FunctionClauseError from the arity change.
   test "deliver/2 delegates to deliver/3 with the application's configured credentials" do
-    assert_raise KeyError, fn -> APNS.deliver("tok-x", @payload) end
+    assert_raise KeyError, fn -> APNS.deliver(%DeviceToken{token: "tok-x", platform: :ios}, @payload) end
   end
 end

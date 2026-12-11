@@ -8,6 +8,13 @@ plugins {
 import java.util.Properties
 import java.io.FileInputStream
 
+// Push (RE528): google-services.json comes from the Firebase console and is committed by a
+// human, so the app must build without it. With no file there is no FirebaseApp at runtime and
+// the relay/push channel reports no token (see MainActivity / PushNotifications.kt).
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 val keystorePropertiesFile = rootProject.file("key.properties")
 val keystoreProperties = Properties()
 if (keystorePropertiesFile.exists()) {
@@ -64,4 +71,11 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Push (RE528): native FCM, not the firebase_messaging Flutter plugin.
+    implementation(platform("com.google.firebase:firebase-bom:35.3.0"))
+    implementation("com.google.firebase:firebase-messaging")
+    implementation("androidx.core:core-ktx:1.17.0")
 }

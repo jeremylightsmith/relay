@@ -24,6 +24,47 @@ void main() {
     });
   });
 
+  test('enable() registers an Android FCM token as platform android', () async {
+    final platform = FakePushPlatform(
+      tokenToReturn: 'fcm-tok-1',
+      apiPlatform: 'android',
+    );
+    final adapter = RecordingAdapter();
+    final service = PushService(platform: platform, dio: dioWith(adapter));
+
+    expect(await service.enable(), isTrue);
+
+    expect(adapter.requests.length, 1);
+    expect(adapter.requests.single.method, 'POST');
+    expect(adapter.requests.single.path, '/api/all/devices');
+    expect(adapter.requests.single.data, {
+      'token': 'fcm-tok-1',
+      'platform': 'android',
+    });
+  });
+
+  test(
+    'registerIfAuthorized() registers an Android FCM token as platform android',
+    () async {
+      final platform = FakePushPlatform(
+        authorizedToken: 'fcm-tok-2',
+        apiPlatform: 'android',
+      );
+      final adapter = RecordingAdapter();
+      final service = PushService(platform: platform, dio: dioWith(adapter));
+
+      expect(await service.registerIfAuthorized(), isTrue);
+      expect(platform.requestCount, 0);
+
+      expect(adapter.requests.single.method, 'POST');
+      expect(adapter.requests.single.path, '/api/all/devices');
+      expect(adapter.requests.single.data, {
+        'token': 'fcm-tok-2',
+        'platform': 'android',
+      });
+    },
+  );
+
   test('enable() registers nothing when permission is denied', () async {
     final platform = FakePushPlatform(tokenToReturn: null);
     final adapter = RecordingAdapter();

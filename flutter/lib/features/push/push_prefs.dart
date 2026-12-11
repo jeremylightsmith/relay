@@ -12,16 +12,17 @@ abstract class PushPrefs {
   Future<void> setPrimingDeferredAt(DateTime when);
 }
 
-/// Backed by iOS `UserDefaults`, over the `relay/push` channel we already own.
+/// Backed by iOS `UserDefaults` / Android `SharedPreferences` (RE528), over the
+/// `relay/push` channel we already own.
 ///
 /// Deliberately not `shared_preferences`: that is a new dependency for a single
 /// scalar and AGENTS.md's no-new-deps rule bites. This is also *more* testable
 /// from Dart (a fake PushPrefs, no plugin bindings). If a second preference ever
 /// appears, adopt shared_preferences then and swap this one implementation.
 class IosPushPrefs implements PushPrefs {
-  /// The same channel IosPushPlatform uses — **invoke-only**. Never call
+  /// The same channel ChannelPushPlatform uses — **invoke-only**. Never call
   /// setMethodCallHandler here: a channel has exactly one handler, and
-  /// IosPushPlatform's owns notification-tap delivery. A second one would
+  /// ChannelPushPlatform's owns notification-tap delivery. A second one would
   /// silently steal taps.
   static const MethodChannel _channel = MethodChannel('relay/push');
 

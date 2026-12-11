@@ -89,9 +89,10 @@ defmodule Hamaca.MixProject do
       # with its own tests and precommit, which the `precommit` alias below runs. ---
       {:dagre_ex, path: "vendor/dagre_ex"},
 
-      # --- Push: ES256 JWS for the APNs provider token (RLY-81). A small
-      # pure-Erlang crypto helper, not a push framework — we hand-roll the one
-      # APNs call over Req/Finch rather than pull in pigeon/FCM. Approved at
+      # --- Push: ES256 JWS for the APNs provider token (RLY-81), and the RS256
+      # service-account JWT for the FCM OAuth token grant (RE528). A small
+      # pure-Erlang crypto helper, not a push framework — we hand-roll the APNs
+      # and FCM calls over Req rather than pull in pigeon or Goth. Approved at
       # RLY-81 Spec:Review.
       {:jose, "~> 1.11"},
 

@@ -2,6 +2,8 @@ defmodule Hamaca.Push.Delivery.Test do
   @moduledoc """
   Test delivery adapter: sends `{:push_delivered, token, payload}` to the process that asked for
   the push, so a test can assert exactly what went to which device with which badge and body.
+  `token` is the device's token **string** (not the `%Schemas.DeviceToken{}`), whatever its
+  platform; the payload's shape tells iOS from Android.
 
   Under `config :hamaca, Hamaca.Push, async: false` (the `:test` default), `Hamaca.Push` dispatches
   inline, so "the caller" **is** the test process and `self()` is right. A test that exercises the
@@ -13,8 +15,10 @@ defmodule Hamaca.Push.Delivery.Test do
 
   @behaviour Hamaca.Push.Delivery
 
+  alias Schemas.DeviceToken
+
   @impl Hamaca.Push.Delivery
-  def deliver(token, payload) do
+  def deliver(%DeviceToken{token: token}, payload) do
     send(target(), {:push_delivered, token, payload})
     :ok
   end

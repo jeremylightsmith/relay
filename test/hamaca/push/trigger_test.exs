@@ -16,8 +16,8 @@ defmodule Hamaca.Push.TriggerTest do
     %{board: board, card: card, users: users}
   end
 
-  defp with_device(user, token) do
-    {:ok, _} = Push.register_device(user, token)
+  defp with_device(user, token, platform \\ :ios) do
+    {:ok, _} = Push.register_device(user, token, platform)
     user
   end
 
@@ -75,6 +75,50 @@ defmodule Hamaca.Push.TriggerTest do
 
       # the two pre-seeded cards + the one just triggered
       assert_received {:push_delivered, "tok-alice", %{"aps" => %{"badge" => 3}}}
+    end
+  end
+
+  describe "per-platform payloads (RE528)" do
+    test "an Android device gets an FCM v1 message and an iOS device the APNs payload" do
+      %{board: board, card: card, users: [alice]} = board_with_members(1)
+      with_device(alice, "fcm-alice", :android)
+      with_device(alice, "tok-alice")
+      ref = Cards.ref(board, card)
+
+      {:ok, _} = Cards.set_status(card, %{status: :needs_input}, :agent)
+
+      assert_received {:push_delivered, "fcm-alice", payload}
+      assert payload["message"]["token"] == "fcm-alice"
+
+      assert payload["message"]["android"]["notification"] == Push.android_notification()
+
+      assert payload["message"]["android"]["priority"] == "HIGH"
+      assert payload["message"]["notification"]["title"] == "Question from the AI"
+      assert payload["message"]["notification"]["body"] == "#{ref}: #{card.title}"
+
+      assert payload["message"]["data"] == %{
+               "card_ref" => ref,
+               "board_slug" => board.slug,
+               "kind" => "needs_input"
+             }
+
+      refute Map.has_key?(payload, "aps")
+
+      assert_received {:push_delivered, "tok-alice", ios_payload}
+      assert ios_payload["aps"]["alert"]["title"] == "Question from the AI"
+      refute Map.has_key?(ios_payload, "message")
+    end
+
+    test "every FCM data value is a string" do
+      %{card: card, users: [alice]} = board_with_members(1)
+      with_device(alice, "fcm-alice", :android)
+
+      {:ok, _} = Cards.set_status(card, %{status: :in_review}, :agent)
+
+      assert_received {:push_delivered, "fcm-alice", payload}
+      data = payload["message"]["data"]
+      assert Enum.all?(Map.values(data), &is_binary/1)
+      assert data["kind"] == "in_review"
     end
   end
 

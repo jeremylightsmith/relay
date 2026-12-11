@@ -9,7 +9,12 @@ class FakePushPlatform implements PushPlatform {
     this.status = PushAuthorizationStatus.notDetermined,
     this.statusError,
     this.initialError,
+    this.apiPlatform = 'ios',
   });
+
+  /// The `platform` PushService posts — `'android'` to exercise FCM (RE528).
+  @override
+  final String apiPlatform;
 
   /// What `requestPermissionAndToken()` resolves to — the AUTH-03 "Allow" path.
   final String? tokenToReturn;
@@ -25,7 +30,7 @@ class FakePushPlatform implements PushPlatform {
   final Object? statusError;
 
   /// When set, `initialNotification()` throws this instead of returning — a
-  /// platform with no `relay/push` channel (Android until RE528) throws
+  /// platform with no `relay/push` channel (e.g. a desktop or test host) throws
   /// `MissingPluginException` there.
   final Object? initialError;
 

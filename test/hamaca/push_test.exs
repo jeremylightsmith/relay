@@ -87,6 +87,16 @@ defmodule Hamaca.PushTest do
     end
   end
 
+  describe "android_notification/0 (RE528)" do
+    test "is the shade icon, brand tint and channel every Android push names" do
+      assert Push.android_notification() == %{
+               "icon" => "ic_stat_hamaca",
+               "color" => "#1A6EFF",
+               "channel_id" => "needs_you"
+             }
+    end
+  end
+
   describe "muted boards (RE406)" do
     # A board with one stage, one `:working` card, and `n` resolved human members.
     defp board_with_members(n) do
@@ -98,8 +108,8 @@ defmodule Hamaca.PushTest do
       %{board: board, card: card, users: users}
     end
 
-    defp with_device(user, token) do
-      {:ok, _} = Push.register_device(user, token)
+    defp with_device(user, token, platform \\ :ios) do
+      {:ok, _} = Push.register_device(user, token, platform)
       user
     end
 
@@ -250,6 +260,26 @@ defmodule Hamaca.PushTest do
         assert Map.keys(payload) == ["aps"]
         assert Map.keys(payload["aps"]) == ["badge"]
       end
+    end
+
+    test "reaches iOS devices only: an Android device gets no badge-only push" do
+      %{users: [alice]} = board_with_members(1)
+      with_device(alice, "tok-alice")
+      with_device(alice, "fcm-alice", :android)
+
+      assert :ok = Push.badge_changed(alice, badge_fun: fn _ -> 3 end)
+
+      assert_received {:push_delivered, "tok-alice", %{"aps" => %{"badge" => 3}}}
+      refute_received {:push_delivered, "fcm-alice", _}
+    end
+
+    test "a user with only an Android device gets nothing" do
+      %{users: [alice]} = board_with_members(1)
+      with_device(alice, "fcm-alice", :android)
+
+      assert :ok = Push.badge_changed(alice, badge_fun: fn _ -> 1 end)
+
+      refute_received {:push_delivered, _, _}
     end
 
     test "mute does not suppress it" do

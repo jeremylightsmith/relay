@@ -1349,10 +1349,23 @@ sharing behavior.
   mockup as a bare top-level page from Hamaca's UI and by `frame-ancestors 'self'`; a separate
   user-content origin is a documented follow-up. The sandbox token list is
   `HamacaWeb.mockup_sandbox/0`, shared with every mockup `<iframe sandbox>`.
-- **Push** — APNs notifications, dispatched off-caller via a `Task.Supervisor` so a status
-  change never waits on Apple (RLY-81), never from inside an open transaction, and never
-  failing the caller. A member's `board_members.muted` (RE406) suppresses alert pushes for that
-  board only — the browser broadcast is unaffected. `Push` does not count the badge: every
+- **Push** — device notifications, dispatched off-caller via a `Task.Supervisor` so a status
+  change never waits on Apple or Google (RLY-81). A `Schemas.DeviceToken` has a `platform`
+  from `DeviceToken.platforms/0` (`[:ios, :android]`, RE528); `POST /api/all/devices` casts it
+  with `DeviceToken.cast_platform/1` (missing → `:ios`, unsupported → 422). `Push` builds the
+  payload **per device, by platform** and hands the adapter the whole `%DeviceToken{}`
+  (`Delivery.deliver/2`): the APNs payload for `:ios`, an FCM HTTP v1 `%{"message" => …}` body
+  for `:android` (string-only `data` deep-link keys, `android.priority` `HIGH`, and the
+  `Push.android_notification/0` icon/tint/channel). Badge-only pushes skip Android devices.
+  Adapters are dumb transports. Prod's one adapter is `Delivery.Router`: `:ios` →
+  `Delivery.APNS`, `:android` → `Delivery.FCM` (`POST /v1/projects/<id>/messages:send` with a
+  bearer token from `Delivery.FCM.Auth`, an OAuth2 JWT-bearer grant signed RS256 with the
+  service account and cached in `:persistent_term` until five minutes before expiry), and any
+  platform without credentials (`config.apns` / `config.fcm` is `[]`) → `Delivery.Log`. FCM
+  prunes a token on 404 or on a 400 that names the registration token, and drops the cached
+  access token on 401/403; an auth failure is logged once per mint. A
+  push is never dispatched from inside an open transaction, and never fails the caller. A
+  member's `board_members.muted` (RE406) suppresses alert pushes for that board only — the browser broadcast is unaffected. `Push` does not count the badge: every
   entry point that builds an APNs payload takes a required `badge_fun` option (fetched in the
   caller, so a missing one raises there) and stamps `badge_fun.(recipient)` as `aps.badge`.
   `Cards` passes `&Cards.needs_you_badge_count/1` (RE496) — `Push` cannot call `Cards`, which
