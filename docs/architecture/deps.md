@@ -29,7 +29,6 @@ verifies it's current).
 ```mermaid
 flowchart LR
     Markdown
-    Presence
     Accounts --> ApiKeys
     Accounts --> Billing
     Accounts --> Config
@@ -80,6 +79,7 @@ flowchart LR
     Moderation --> Config
     Moderation --> Mailer
     Moderation --> Repo
+    Presence --> Repo
     Push --> Members
     Push --> Repo
     Runs --> Activity
@@ -99,6 +99,7 @@ flowchart LR
     Setup --> Events
     Setup --> Repo
     Setup --> Scaffold
+    StoryMap --> Boards
     StoryMap --> Cards
     StoryMap --> Events
     StoryMap --> Repo

@@ -317,6 +317,19 @@ defmodule HamacaWeb.Router do
     put "/stages/:id/substages/:lane", StageController, :enable_lane
     delete "/stages/:id/substages/:lane", StageController, :disable_lane
     post "/cards/:ref/move", CardController, :move
+    get "/story-map", StoryMapController, :show
+    post "/story-map/activities", StoryMapController, :create_activity
+    patch "/story-map/activities/:id", StoryMapController, :update_activity
+    delete "/story-map/activities/:id", StoryMapController, :delete_activity
+    post "/story-map/steps", StoryMapController, :create_step
+    patch "/story-map/steps/:id", StoryMapController, :update_step
+    delete "/story-map/steps/:id", StoryMapController, :delete_step
+    post "/story-map/releases", StoryMapController, :create_release
+    patch "/story-map/releases/:id", StoryMapController, :update_release
+    delete "/story-map/releases/:id", StoryMapController, :delete_release
+    post "/story-map/cards", StoryMapController, :create_card
+    put "/cards/:ref/story-map", StoryMapController, :place_card
+    delete "/cards/:ref/story-map", StoryMapController, :unplace_card
     post "/cards/:ref/archive", CardController, :archive
     post "/cards/:ref/unarchive", CardController, :unarchive
     post "/cards/:ref/comments", CardController, :comments

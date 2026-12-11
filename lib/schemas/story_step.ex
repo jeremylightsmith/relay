@@ -15,6 +15,8 @@ defmodule Schemas.StoryStep do
 
   import Ecto.Changeset
 
+  @type t :: %__MODULE__{}
+
   schema "story_steps" do
     field :name, :string
     field :position, :integer
@@ -37,7 +39,7 @@ defmodule Schemas.StoryStep do
   def changeset(step, attrs) do
     step
     |> cast(attrs, [:name, :position, :story_activity_id])
-    |> update_change(:name, &String.trim/1)
+    |> update_change(:name, &Schemas.StoryActivity.trim_name/1)
     |> validate_required([:name, :position, :story_activity_id])
     |> validate_length(:name, min: 1, max: Schemas.StoryActivity.max_name_length())
     |> foreign_key_constraint(:story_activity_id)

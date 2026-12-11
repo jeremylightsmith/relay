@@ -53,6 +53,30 @@ defmodule Hamaca.StoryMapTest do
     end
   end
 
+  describe "get_activity/2, get_step/2, get_release/2 — board-scoped single reads (RE526)" do
+    test "return the record on its own board", %{board: board} do
+      activity = insert(:story_activity, board: board)
+      step = insert(:story_step, story_activity: activity)
+      release = insert(:release, board: board)
+
+      assert StoryMap.get_activity(board, activity.id).id == activity.id
+      assert StoryMap.get_step(board, step.id).id == step.id
+      assert StoryMap.get_release(board, release.id).id == release.id
+    end
+
+    test "return nil for another board's record or an unknown id", %{board: board} do
+      other = insert(:board)
+      activity = insert(:story_activity, board: other)
+      step = insert(:story_step, story_activity: activity)
+      release = insert(:release, board: other)
+
+      assert StoryMap.get_activity(board, activity.id) == nil
+      assert StoryMap.get_step(board, step.id) == nil
+      assert StoryMap.get_release(board, release.id) == nil
+      assert StoryMap.get_activity(board, -1) == nil
+    end
+  end
+
   describe "next_position/1 — the one definition of goes at the end" do
     test "an empty list starts at 1" do
       assert StoryMap.next_position([]) == 1
@@ -1158,5 +1182,400 @@ defmodule Hamaca.StoryMapTest do
       assert view == %{StoryMap.view_defaults() | "collapsed" => [1, 2]}
       refute Map.has_key?(view, "removed_setting")
     end
+  end
+
+  # RE526 — the story map's relative placement and the create-into-a-cell write the ＋ composer
+  # and the agent API share.
+  describe "create_card_in_cell/4" do
+    setup %{board: board} do
+      backlog = insert(:stage, board: board, name: "Backlog", position: -1)
+      activity = insert(:story_activity, board: board, position: 1)
+      step = insert(:story_step, story_activity: activity, position: 1)
+      release = insert(:release, board: board, position: 1)
+      %{backlog: backlog, activity: activity, step: step, release: release}
+    end
+
+    test "creates the card in the intake stage and places it in the cell",
+         %{board: board, backlog: backlog, activity: activity, step: step, release: release} do
+      :ok = Events.subscribe(board.id)
+
+      assert {:ok, card} =
+               StoryMap.create_card_in_cell(
+                 board,
+                 %{"title" => "Split story"},
+                 %{story_step_id: step.id, release_id: release.id},
+                 :agent
+               )
+
+      assert card.stage_id == backlog.id
+      assert card.story_step_id == step.id
+      assert card.story_activity_id == activity.id
+      assert card.release_id == release.id
+      assert card.story_map_position == 1
+
+      card_id = card.id
+      assert_receive {:card_upserted, %Card{id: ^card_id}}
+    end
+
+    test "an :after anchor places the new card right after it",
+         %{board: board, backlog: backlog, activity: activity, step: step, release: release} do
+      c1 = mapped_card(backlog, activity, step, release, 1)
+      c2 = mapped_card(backlog, activity, step, release, 2)
+
+      assert {:ok, new} =
+               StoryMap.create_card_in_cell(
+                 board,
+                 %{"title" => "New"},
+                 %{story_step_id: step.id, release_id: release.id, anchor: {:after, c1}},
+                 :agent
+               )
+
+      assert cell_ids(step, release) == [c1.id, new.id, c2.id]
+    end
+
+    test "a blank title is a changeset error and creates nothing",
+         %{board: board, step: step, release: release} do
+      before = board_card_count(board)
+
+      assert {:error, %Ecto.Changeset{} = changeset} =
+               StoryMap.create_card_in_cell(
+                 board,
+                 %{"title" => "  "},
+                 %{story_step_id: step.id, release_id: release.id},
+                 :agent
+               )
+
+      assert Map.has_key?(errors_on(changeset), :title)
+      assert board_card_count(board) == before
+    end
+
+    test "an anchor in a different cell is :invalid_anchor and creates nothing",
+         %{board: board, backlog: backlog, activity: activity, step: step, release: release} do
+      other_release = insert(:release, board: board, position: 2)
+      c9 = mapped_card(backlog, activity, step, other_release, 1)
+      before = board_card_count(board)
+
+      assert {:error, :invalid_anchor} =
+               StoryMap.create_card_in_cell(
+                 board,
+                 %{"title" => "New"},
+                 %{story_step_id: step.id, release_id: release.id, anchor: {:before, c9}},
+                 :agent
+               )
+
+      assert board_card_count(board) == before
+    end
+
+    test "a placement that no longer resolves still creates the card, unmapped",
+         %{board: board, backlog: backlog, release: release} do
+      foreign_step = insert(:story_step, story_activity: insert(:story_activity, board: insert(:board)))
+
+      assert {:ok, card} =
+               StoryMap.create_card_in_cell(
+                 board,
+                 %{"title" => "Orphan"},
+                 %{story_step_id: foreign_step.id, release_id: release.id},
+                 :agent
+               )
+
+      assert card.story_activity_id == nil
+      assert Repo.get!(Card, card.id).stage_id == backlog.id
+    end
+
+    test "a board with no stage is {:error, :no_intake_stage}", %{step: step, release: release} do
+      bare = insert(:board)
+
+      assert {:error, :no_intake_stage} =
+               StoryMap.create_card_in_cell(
+                 bare,
+                 %{"title" => "Nowhere"},
+                 %{story_step_id: step.id, release_id: release.id},
+                 :agent
+               )
+    end
+  end
+
+  describe "create_activity_at/3 and reposition_activity/2" do
+    setup %{board: board} do
+      a1 = insert(:story_activity, board: board, position: 1)
+      a2 = insert(:story_activity, board: board, position: 2)
+      a3 = insert(:story_activity, board: board, position: 3)
+      %{a1: a1, a2: a2, a3: a3}
+    end
+
+    test "a :before anchor inserts the new activity in front of it",
+         %{board: board, a1: a1, a2: a2, a3: a3} do
+      assert {:ok, new} = StoryMap.create_activity_at(board, %{"name" => "Onboard"}, {:before, a2.id})
+
+      assert activity_ids(board) == [a1.id, new.id, a2.id, a3.id]
+      assert new.position == 2
+      assert new.name == "Onboard"
+    end
+
+    test "a nil anchor appends at the end", %{board: board, a1: a1, a2: a2, a3: a3} do
+      assert {:ok, last} = StoryMap.create_activity_at(board, %{"name" => "Last"}, nil)
+
+      assert activity_ids(board) == [a1.id, a2.id, a3.id, last.id]
+    end
+
+    test "an anchor from another board is :invalid_anchor and inserts nothing", %{board: board} do
+      foreign = insert(:story_activity, board: insert(:board))
+      before = activity_ids(board)
+
+      assert {:error, :invalid_anchor} = StoryMap.create_activity_at(board, %{"name" => "N"}, {:after, foreign.id})
+
+      assert activity_ids(board) == before
+    end
+
+    test "reposition_activity/2 moves it before its anchor and broadcasts",
+         %{board: board, a1: a1, a2: a2, a3: a3} do
+      board_id = board.id
+      :ok = Events.subscribe(board_id)
+
+      assert {:ok, moved} = StoryMap.reposition_activity(a3, {:before, a1.id})
+
+      assert moved.id == a3.id
+      assert activity_ids(board) == [a3.id, a1.id, a2.id]
+      assert_receive {:story_map_changed, ^board_id}
+    end
+
+    test "reposition_activity/2 with a nil anchor is a no-op", %{board: board, a1: a1, a2: a2, a3: a3} do
+      assert {:ok, ^a1} = StoryMap.reposition_activity(a1, nil)
+
+      assert activity_ids(board) == [a1.id, a2.id, a3.id]
+    end
+
+    test "reposition_activity/2 with a foreign anchor is :invalid_anchor", %{a1: a1} do
+      foreign = insert(:story_activity, board: insert(:board))
+
+      assert {:error, :invalid_anchor} = StoryMap.reposition_activity(a1, {:after, foreign.id})
+    end
+  end
+
+  describe "create_release_at/3 and reposition_release/2" do
+    test "creates after an anchor, then repositions another", %{board: board} do
+      r1 = insert(:release, board: board, position: 1)
+      r2 = insert(:release, board: board, position: 2)
+      r3 = insert(:release, board: board, position: 3)
+
+      assert {:ok, someday} = StoryMap.create_release_at(board, %{"name" => "Someday"}, {:after, r3.id})
+      assert {:ok, _moved} = StoryMap.reposition_release(r1, {:after, r2.id})
+
+      assert Enum.map(StoryMap.list_releases(board), & &1.id) == [r2.id, r1.id, r3.id, someday.id]
+    end
+
+    test "a foreign anchor is :invalid_anchor and inserts nothing", %{board: board} do
+      r1 = insert(:release, board: board, position: 1)
+      foreign = insert(:release, board: insert(:board))
+
+      assert {:error, :invalid_anchor} = StoryMap.create_release_at(board, %{"name" => "N"}, {:before, foreign.id})
+      assert Enum.map(StoryMap.list_releases(board), & &1.id) == [r1.id]
+    end
+  end
+
+  describe "create_step_at/3" do
+    test "an :after anchor puts the new step right after it", %{board: board} do
+      activity = insert(:story_activity, board: board)
+      s1 = insert(:story_step, story_activity: activity, position: 1)
+      s2 = insert(:story_step, story_activity: activity, position: 2)
+
+      assert {:ok, mid} = StoryMap.create_step_at(activity, %{"name" => "Mid"}, {:after, s1.id})
+
+      assert step_ids(board, activity) == [s1.id, mid.id, s2.id]
+      assert mid.position == 2
+      assert mid.name == "Mid"
+    end
+
+    test "an anchor that is a step of a different activity is :invalid_anchor and inserts nothing",
+         %{board: board} do
+      activity = insert(:story_activity, board: board, position: 1)
+      s1 = insert(:story_step, story_activity: activity, position: 1)
+      other = insert(:story_activity, board: board, position: 2)
+      elsewhere = insert(:story_step, story_activity: other, position: 1)
+
+      assert {:error, :invalid_anchor} = StoryMap.create_step_at(activity, %{"name" => "Mid"}, {:after, elsewhere.id})
+
+      assert step_ids(board, activity) == [s1.id]
+      assert step_ids(board, other) == [elsewhere.id]
+    end
+  end
+
+  describe "reposition_step/3" do
+    test "moves a step into another activity before its anchor, dragging its card", %{board: board, stage: stage} do
+      a1 = insert(:story_activity, board: board, position: 1)
+      a2 = insert(:story_activity, board: board, position: 2)
+      s1 = insert(:story_step, story_activity: a1, position: 1)
+      s2 = insert(:story_step, story_activity: a1, position: 2)
+      t1 = insert(:story_step, story_activity: a2, position: 1)
+      {:ok, card} = StoryMap.assign_card(insert(:card, stage: stage), %{story_step_id: s2.id})
+
+      assert {:ok, moved} = StoryMap.reposition_step(s2, a2.id, {:before, t1.id})
+
+      assert moved.story_activity_id == a2.id
+      assert step_ids(board, a2) == [s2.id, t1.id]
+      assert step_ids(board, a1) == [s1.id]
+      assert Repo.get!(Card, card.id).story_activity_id == a2.id
+    end
+
+    test "a foreign target activity is a changeset error and leaves the step alone", %{board: board} do
+      activity = insert(:story_activity, board: board)
+      s1 = insert(:story_step, story_activity: activity, position: 1)
+      foreign = insert(:story_activity, board: insert(:board))
+
+      assert {:error, %Ecto.Changeset{}} = StoryMap.reposition_step(s1, foreign.id, nil)
+
+      reloaded = Repo.get!(StoryStep, s1.id)
+      assert reloaded.story_activity_id == activity.id
+      assert reloaded.position == 1
+    end
+
+    test "an anchor that is not a step of the target activity is :invalid_anchor", %{board: board} do
+      a1 = insert(:story_activity, board: board, position: 1)
+      a2 = insert(:story_activity, board: board, position: 2)
+      s1 = insert(:story_step, story_activity: a1, position: 1)
+      s2 = insert(:story_step, story_activity: a1, position: 2)
+
+      assert {:error, :invalid_anchor} = StoryMap.reposition_step(s1, a2.id, {:after, s2.id})
+      assert Repo.get!(StoryStep, s1.id).story_activity_id == a1.id
+    end
+  end
+
+  describe "place_card/2" do
+    setup %{board: board, stage: stage} do
+      activity = insert(:story_activity, board: board)
+      step = insert(:story_step, story_activity: activity)
+      release = insert(:release, board: board, position: 1)
+      c1 = mapped_card(stage, activity, step, release, 1)
+      c2 = mapped_card(stage, activity, step, release, 2)
+      c3 = mapped_card(stage, activity, step, release, 3)
+      x = insert(:card, stage: stage)
+      %{activity: activity, step: step, release: release, c1: c1, c2: c2, c3: c3, x: x}
+    end
+
+    test "places a tray card after an anchor, then moves an in-cell card before another",
+         %{step: step, release: release, c1: c1, c2: c2, c3: c3, x: x} do
+      assert {:ok, placed} =
+               StoryMap.place_card(x, %{story_step_id: step.id, release_id: release.id, anchor: {:after, c1}})
+
+      assert placed.story_step_id == step.id
+      assert cell_ids(step, release) == [c1.id, x.id, c2.id, c3.id]
+
+      c3 = Repo.get!(Card, c3.id)
+
+      assert {:ok, _moved} =
+               StoryMap.place_card(c3, %{story_step_id: step.id, release_id: release.id, anchor: {:before, c1}})
+
+      assert cell_ids(step, release) == [c3.id, c1.id, x.id, c2.id]
+    end
+
+    test "with no anchor the card is appended", %{step: step, release: release, c1: c1, c2: c2, c3: c3, x: x} do
+      assert {:ok, _placed} = StoryMap.place_card(x, %{story_step_id: step.id, release_id: release.id})
+
+      assert cell_ids(step, release) == [c1.id, c2.id, c3.id, x.id]
+    end
+
+    test "an anchor in another cell is :invalid_anchor and leaves the card alone",
+         %{board: board, stage: stage, activity: activity, step: step, release: release, x: x} do
+      r2 = insert(:release, board: board, position: 2)
+      anchor = mapped_card(stage, activity, step, r2, 1)
+
+      assert {:error, :invalid_anchor} =
+               StoryMap.place_card(x, %{story_step_id: step.id, release_id: release.id, anchor: {:before, anchor}})
+
+      unchanged = Repo.get!(Card, x.id)
+      assert unchanged.story_activity_id == nil
+      assert unchanged.story_step_id == nil
+      assert unchanged.release_id == nil
+    end
+
+    test "anchoring a card on itself is :invalid_anchor", %{step: step, release: release, c1: c1, c2: c2, c3: c3} do
+      assert {:error, :invalid_anchor} =
+               StoryMap.place_card(c2, %{story_step_id: step.id, release_id: release.id, anchor: {:after, c2}})
+
+      assert cell_ids(step, release) == [c1.id, c2.id, c3.id]
+    end
+  end
+
+  describe "count_cards/1 and not_empty_message/2" do
+    test "counts only non-archived cards pointing at the structure", %{board: board, stage: stage} do
+      release = insert(:release, board: board)
+      insert(:card, stage: stage, release_id: release.id)
+      insert(:card, stage: stage, release_id: release.id)
+      insert(:card, stage: stage, release_id: release.id, archived_at: DateTime.truncate(DateTime.utc_now(), :second))
+      insert(:card, stage: stage)
+
+      assert StoryMap.count_cards(release) == 2
+    end
+
+    test "counts a step's and an activity's cards", %{board: board, stage: stage} do
+      activity = insert(:story_activity, board: board)
+      step = insert(:story_step, story_activity: activity)
+      insert(:card, stage: stage, story_activity_id: activity.id, story_step_id: step.id)
+      insert(:card, stage: stage, story_activity_id: activity.id)
+
+      assert StoryMap.count_cards(step) == 1
+      assert StoryMap.count_cards(activity) == 2
+    end
+
+    test "not_empty_message/2 is the one refusal sentence" do
+      assert StoryMap.not_empty_message("MVP", 2) == ~s("MVP" still holds 2 cards — move them first)
+    end
+  end
+
+  describe "list_mapped_cards/1 and count_unmapped/1" do
+    test "returns the non-archived mapped cards in cell order, and counts the unmapped ones",
+         %{board: board, stage: stage} do
+      a1 = insert(:story_activity, board: board, position: 1)
+      a2 = insert(:story_activity, board: board, position: 2)
+      s1 = insert(:story_step, story_activity: a1)
+      s2 = insert(:story_step, story_activity: a2)
+      release = insert(:release, board: board)
+
+      unpositioned = insert(:card, stage: stage, story_activity_id: a1.id, story_step_id: s1.id, release_id: release.id)
+      positioned = mapped_card(stage, a1, s1, release, 1)
+      other_cell = mapped_card(stage, a2, s2, release, 1)
+      insert(:card, stage: stage)
+
+      insert(:card,
+        stage: stage,
+        story_activity_id: a1.id,
+        story_step_id: s1.id,
+        release_id: release.id,
+        story_map_position: 2,
+        archived_at: DateTime.truncate(DateTime.utc_now(), :second)
+      )
+
+      insert(:card, stage: insert(:stage, board: insert(:board)))
+
+      assert Enum.map(StoryMap.list_mapped_cards(board), & &1.id) == [positioned.id, unpositioned.id, other_cell.id]
+      assert StoryMap.count_unmapped(board) == 1
+    end
+  end
+
+  defp mapped_card(stage, activity, step, release, position) do
+    insert(:card,
+      stage: stage,
+      story_activity_id: activity.id,
+      story_step_id: step.id,
+      release_id: release.id,
+      story_map_position: position
+    )
+  end
+
+  defp cell_ids(step, release) do
+    Repo.all(
+      from c in Card,
+        where: c.story_step_id == ^step.id and c.release_id == ^release.id,
+        order_by: [asc: c.story_map_position, asc: c.id],
+        select: c.id
+    )
+  end
+
+  defp board_card_count(board), do: Repo.aggregate(from(c in Card, where: c.board_id == ^board.id), :count)
+
+  defp activity_ids(board), do: Enum.map(StoryMap.list_activities(board), & &1.id)
+
+  defp step_ids(board, activity) do
+    for step <- StoryMap.list_steps(board), step.story_activity_id == activity.id, do: step.id
   end
 end

@@ -718,7 +718,15 @@ sharing behavior.
   as unchanged after a track, a cursor and a view write. Tracked by **user id**, so one person
   with three tabs is one avatar; tracking happens only for `live_action == :story_map`
   (the kanban board renders no presence UI), and untracking is the tracked pid's exit.
-  Humans only — no AI/agent avatar and no agent cursor.
+  **Agent faces (RE526):** a local Claude working the map through `/api/story-map` (the
+  `./hamaca map` CLI) joins the roster as a violet `Claude · <name>'s terminal` face, after the
+  humans. `HamacaWeb.Api.StoryMapController` calls `touch_agent/2` on every action, which starts
+  or refreshes one `Hamaca.Presence.AgentSession` per `{board_id, api_key_id}` (under
+  `Hamaca.Presence.AgentSupervisor`, registered in `Hamaca.Presence.AgentRegistry`), tracked under
+  the key `"ai:<api_key_id>"`. It leaves `Hamaca.Presence.agent_idle_ms/0` (60s) after the last
+  call; nothing is persisted and the board version never moves. `list_people/1` returns
+  `actor: :human | :ai` entries. There is still no agent cursor, and runner/flow agents never
+  call `/api/story-map`, so they never appear.
 - **Accounts** — users, Google sign-in and Sign in with Apple. `GoogleTokenValidator` verifies
   native Google ID tokens; `AppleTokenValidator` verifies iOS Apple identity tokens locally
   against Apple's JWKS (RS256 pinned, then `iss`/`aud`/`exp`, a SHA-256 nonce bound to the raw
@@ -1401,8 +1409,9 @@ sharing behavior.
   `:before`), and a target not in the list appends (RE272).
   Structure writes broadcast `{:story_map_changed, board_id}`; assignment reuses
   `{:card_upserted, card}` via `Cards.notify_upserted/1`. `Hamaca.Boards` deliberately does
-  **not** depend on this context — `StoryMap → Cards → Boards` already exists, so the reverse
-  edge would close a boundary cycle; the release seed therefore lives in `Boards`.
+  **not** depend on this context — `StoryMap → Boards` exists (directly since RE526, for
+  `Boards.intake_stage/1`, and via `StoryMap → Cards → Boards`), so the reverse edge would close
+  a boundary cycle; the release seed therefore lives in `Boards`.
   **View (RE264, RE263):** the backbone × releases grid at `/board/:slug/story-map`, a
   `:story_map` live_action on `HamacaWeb.BoardLive` rather than its own LiveView — clicking a
   card must open the card drawer *in place*, and the drawer's ~50 assigns and ~40 event
@@ -1461,6 +1470,38 @@ sharing behavior.
   last-lane fallback with it, which is a display move only — no stored `release_id` changes.
   Every new event joins the `read_only?` guard list and none of the affordances render on an
   archived board.
+  **Relative placement and create-into-a-cell (RE526):** the domain surface the agent API and
+  `./hamaca map` drive, composed only from the writes above, so it adds no PubSub event.
+  `create_card_in_cell/4` is the **one** create-into-a-cell write — `BoardLive`'s inline `＋`
+  composer and the agent API both call it: it resolves an optional card anchor first (an
+  invalid one writes nothing), creates the card in `Boards.intake_stage/1` (`{:error,
+  :no_intake_stage}` when the board has no stage), then places it with `assign_card/2` — softly,
+  so a placement that lost a race (the structure was deleted) still returns the created card,
+  unmapped in the tray. Placement relative to a sibling takes an `anchor` (`nil` |
+  `{:before | :after, id}`, or a sibling *card* for cards): `create_activity_at/3`,
+  `create_release_at/3`, `create_step_at/3` (append with `next_position/1`, then move),
+  `reposition_activity/2`, `reposition_release/2`, `reposition_step/3` and `place_card/2` all
+  order through `insert_at/4` and write through `reorder_*`, `move_step/3` or `assign_card/2`.
+  The anchor is always validated against the siblings **before** anything is inserted —
+  `{:error, :invalid_anchor}` leaves the map unchanged. `count_cards/1` is the not-empty
+  delete guard's own query (one rule), and `not_empty_message/2` is the one refusal sentence
+  (`"MVP" still holds 2 cards — move them first`). `list_mapped_cards/1` reads the mapped cards
+  cell by cell in the same within-cell order `assign_card/2` renumbers against;
+  `count_unmapped/1` counts the tray. `get_activity/2`, `get_step/2` and `get_release/2` are the
+  board-scoped single reads (another board's id is `nil`).
+  Over REST (`HamacaWeb.Api.StoryMapController`, any board key, writes as `:agent`):
+  `GET /api/story-map` (activities with their steps, releases, the mapped cards from
+  `list_mapped_cards/1`, `unmapped_count`), `POST /api/story-map/{activities,steps,releases}`,
+  `PATCH|DELETE /api/story-map/{activities,steps,releases}/:id`, `POST /api/story-map/cards`
+  (`create_card_in_cell/4`), and `PUT|DELETE /api/cards/:ref/story-map` (`place_card/2` /
+  `unassign_card/1`; an absent `release_id` keeps the card's release, `null` clears it).
+  `before`/`after` are structure ids, or card refs on the card routes; sending both, or an
+  anchor the domain refuses (`:invalid_anchor`), is 422 `invalid_request`. A step `PATCH` with
+  `activity_id` and/or an anchor goes through `reposition_step/3`, a rename through
+  `update_step/2`. A foreign or unknown path id or ref is 404; a bad body id is 422 and writes
+  nothing; a guarded delete is 409 `not_empty` with `not_empty_message/2` plus `name` and
+  `cards` (its own `{:story_map_not_empty, …}` fallback clause, not the stage one). The
+  `StoryMapJSON` key sets are pinned under `"story_map"` in `test/fixtures/runner_contract.json`.
   **Zoom (RE260):** two view-only chrome controls, both keys of the **shared view** below — they
   change grid geometry, and RE257's raw-pixel cursors are measured in it, so viewers who
   disagree see each other's cursor over the wrong card. `:story_map_zoom` is the closed set

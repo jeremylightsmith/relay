@@ -474,6 +474,42 @@
       "wip_limit"
     ]
   },
+  "story_map": {
+    "activity_keys": [
+      "id",
+      "name",
+      "position",
+      "steps"
+    ],
+    "card_keys": [
+      "activity_id",
+      "mapped",
+      "position",
+      "ref",
+      "release_id",
+      "stage",
+      "status",
+      "step_id",
+      "title"
+    ],
+    "map_keys": [
+      "activities",
+      "cards",
+      "releases",
+      "unmapped_count"
+    ],
+    "release_keys": [
+      "id",
+      "name",
+      "position"
+    ],
+    "step_keys": [
+      "activity_id",
+      "id",
+      "name",
+      "position"
+    ]
+  },
   "talk_claim": {
     "first_turn": {
       "author": "Test User",

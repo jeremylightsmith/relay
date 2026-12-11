@@ -544,6 +544,105 @@ Turn it off. Refused while it holds cards.
 
 Delete a stage, its substages, and the flow on it. Refused while it holds cards.
 
+## Story map
+
+These do what the board's **Story map** view does. Activities run across the top, each with its
+steps, and releases run down the side. A card sits in one cell: a step and, optionally, a
+release. Every change shows up on open maps right away.
+
+To put something beside a sibling, send one of `before` or `after`. For activities, steps and
+releases it's the sibling's `id`. For cards it's the sibling card's ref, such as `"RLY-12"`.
+
+| HTTP | code | when |
+| --- | --- | --- |
+| 404 | `not_found` | no activity, step, release or card with that id or ref on this board |
+| 409 | `not_empty` | deleting something cards are still in; adds `name` and `cards` (how many) |
+| 422 | `invalid` | a blank name or title, or an id from another board |
+| 422 | `invalid_request` | both `before` and `after`, a `before`/`after` that isn't a sibling, or a missing field; the message says which |
+
+### GET /api/story-map
+
+The whole map: `activities` (each with its `steps`), `releases`, the `cards` on the map cell by
+cell, and `unmapped_count`, how many cards aren't on the map yet.
+
+```json
+{
+  "data": {
+    "activities": [
+      { "id": 4, "name": "Plan the work", "position": 1,
+        "steps": [{ "id": 9, "name": "Capture ideas", "position": 1, "activity_id": 4 }] }
+    ],
+    "releases": [{ "id": 2, "name": "MVP", "position": 1 }],
+    "cards": [
+      { "ref": "RLY-12", "title": "Quick capture", "stage": "Backlog", "status": "ready",
+        "activity_id": 4, "step_id": 9, "release_id": 2, "position": 1, "mapped": true }
+    ],
+    "unmapped_count": 3
+  }
+}
+```
+
+### POST /api/story-map/activities
+
+Add an activity. Send `name`, and optionally `before` or `after`; without one it goes last.
+Returns `201` and the activity.
+
+### PATCH /api/story-map/activities/:id
+
+Rename it (`name`), move it (`before` or `after`), or both.
+
+### DELETE /api/story-map/activities/:id
+
+Delete an activity and its steps. Refused while any card is in it.
+
+### POST /api/story-map/steps
+
+Add a step. Send `activity_id` and `name`, and optionally `before` or `after` (a step in that
+activity). Returns `201` and the step.
+
+```
+curl -X POST -H "Authorization: Bearer $HAMACA_API_KEY" -H "Content-Type: application/json" \
+  -d '{"activity_id":4,"name":"Invite","after":9}' https://hamaca.app/api/story-map/steps
+```
+
+### PATCH /api/story-map/steps/:id
+
+Rename it (`name`), move it to another activity (`activity_id`), or move it beside a step
+(`before` or `after`, a step in its activity, or in the new one when you send `activity_id`).
+Its cards move with it.
+
+### DELETE /api/story-map/steps/:id
+
+Delete a step. Refused while any card is in it.
+
+### POST /api/story-map/releases
+
+Add a release. Send `name`, and optionally `before` or `after`. Returns `201` and the release.
+
+### PATCH /api/story-map/releases/:id
+
+Rename it (`name`), move it (`before` or `after`), or both.
+
+### DELETE /api/story-map/releases/:id
+
+Delete a release. Refused while any card is in it.
+
+### POST /api/story-map/cards
+
+Add a new card straight into a cell. Send `title` and `step_id`, and optionally `description`,
+`release_id` and `before` or `after`. The card lands in the board's first stage. Returns `201`
+and the card.
+
+### PUT /api/cards/:ref/story-map
+
+Put a card in a cell, or move it to another. Send `step_id`, and optionally `release_id` and
+`before` or `after`. Leave `release_id` out to keep the card's release; send `null` for no
+release.
+
+### DELETE /api/cards/:ref/story-map
+
+Take a card off the map. It stays on the board.
+
 ## Flows
 
 ### GET /api/flows

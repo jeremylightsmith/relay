@@ -44,6 +44,7 @@ defmodule Hamaca do
       Members,
       Moderation,
       Presence,
+      Presence.AgentSupervisor,
       Push,
       Runs,
       Runs.Capacity,

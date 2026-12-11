@@ -30,6 +30,7 @@ defmodule Hamaca.PresenceTest do
       assert [person] = Presence.list_people(board.id)
 
       assert person == %{
+               actor: :human,
                user_id: user.id,
                name: user.name,
                email: user.email,
@@ -60,6 +61,98 @@ defmodule Hamaca.PresenceTest do
       assert_receive %Broadcast{event: "presence_diff", payload: %{leaves: leaves}}, 1000
       assert map_size(leaves) == 1
       assert Presence.list_people(board.id) == []
+    end
+  end
+
+  describe "the agent face (RE526)" do
+    setup %{board: board} do
+      dana = insert(:user, name: "Dana Kim")
+      {:ok, %{api_key: key}} = Hamaca.ApiKeys.create_key(board, dana)
+      %{dana: dana, key: key}
+    end
+
+    test "agent_idle_ms/0 is the one 60s idle window" do
+      assert Presence.agent_idle_ms() == 60_000
+    end
+
+    test "a touch puts one AI entry on the roster", %{board: board, key: key} do
+      assert Presence.touch_agent(board.id, key) == :ok
+
+      assert Presence.list_people(board.id) == [
+               %{actor: :ai, key: "ai:#{key.id}", label: "Dana Kim's terminal"}
+             ]
+    end
+
+    test "repeat touches refresh the same session rather than adding entries",
+         %{board: board, key: key} do
+      :ok = Presence.touch_agent(board.id, key)
+      pid = Presence.whereis_agent(board.id, key.id)
+      assert is_pid(pid)
+
+      :ok = Presence.touch_agent(board.id, key)
+      :ok = Presence.touch_agent(board.id, key)
+
+      assert [%{actor: :ai}] = Enum.filter(Presence.list_people(board.id), &(&1.actor == :ai))
+      assert Presence.whereis_agent(board.id, key.id) == pid
+    end
+
+    test "the session leaves the roster after the idle window", %{board: board, key: key} do
+      :ok = Presence.subscribe(board.id)
+      :ok = Presence.touch_agent(board.id, key, idle_ms: 50)
+      pid = Presence.whereis_agent(board.id, key.id)
+      ref = Process.monitor(pid)
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1000
+
+      ai_key = "ai:#{key.id}"
+      assert_receive %Broadcast{event: "presence_diff", payload: %{leaves: %{^ai_key => _}}}, 1000
+      assert Presence.list_people(board.id) == []
+    end
+
+    test "a touch before the timer fires re-arms the idle window", %{board: board, key: key} do
+      :ok = Presence.touch_agent(board.id, key, idle_ms: 200)
+      pid = Presence.whereis_agent(board.id, key.id)
+      ref = Process.monitor(pid)
+
+      :ok = Presence.touch_agent(board.id, key)
+      _ = :sys.get_state(pid)
+
+      refute_receive {:DOWN, ^ref, :process, ^pid, _}, 100
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1000
+    end
+
+    test "agent_label/1 falls back to the creator's email, then the key's name", %{board: board} do
+      ops = insert(:user, name: nil, email: "ops@acme.co")
+      {:ok, %{api_key: ops_key}} = Hamaca.ApiKeys.create_key(board, ops)
+      assert Presence.agent_label(ops_key) == "ops@acme.co's terminal"
+
+      ci_key = insert(:api_key, board: board, created_by: nil, name: "CI key")
+      assert Presence.agent_label(ci_key) == "CI key's terminal"
+    end
+
+    test "a human viewer and an agent are both listed, in joined_at order",
+         %{user: user, board: board, key: key} do
+      {:ok, _ref} = Presence.track_viewer(tab(:tab_a), board.id, user)
+      :ok = Presence.touch_agent(board.id, key)
+
+      assert Presence.list_people(board.id) == [
+               %{
+                 actor: :human,
+                 user_id: user.id,
+                 name: user.name,
+                 email: user.email,
+                 avatar_url: user.avatar_url
+               },
+               %{actor: :ai, key: "ai:#{key.id}", label: "Dana Kim's terminal"}
+             ]
+    end
+
+    test "a touch leaves the board version alone", %{board: board, key: key} do
+      before = BoardWatch.version(board.id)
+
+      :ok = Presence.touch_agent(board.id, key)
+
+      assert BoardWatch.version(board.id) == before
     end
   end
 

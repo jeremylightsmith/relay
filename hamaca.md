@@ -69,10 +69,38 @@ or `@path`.
 | `./hamaca approve` · `./hamaca reject RLY-12 ["note"]` | Review gate |
 | `./hamaca retry RLY-12 [--at NODE]` · `./hamaca cancel RLY-12` | Retry · stop the active run |
 | `./hamaca stages` · `./hamaca stage add …` | List · edit the board's stages |
+| `./hamaca map` | The story map: activities (`A12`), steps (`S40`), releases (`R7`) and each cell's cards |
+| `./hamaca map card RE12 --step S40 --after RE11` | Place a card in a cell (`--release R7\|none`; `--unmap` sends it to the tray) |
+| `./hamaca map card new "…" --step S40` | Create a card straight into a cell |
 | `./hamaca flow code --json` · `./hamaca flow-push code code.json` | Pull · push a flow |
 | `./hamaca setup status` · `./hamaca setup report 5.1 --status done --evidence "…"` | Guided-setup checklist · report its current step (`--error`, `--data JSON`) |
 | `./hamaca update` | Refresh `./hamaca`, its skills and this file (prefer `/hamaca-update`) |
 | `./hamaca update --skill-dir DIR --pointer-file FILE` | Switch this project to another LLM: move its skills to `DIR`, point `FILE` at this guide, record both in `.hamaca/runner.json` |
+
+## Editing the story map
+
+`./hamaca map` prints the map with stable ids: `A<id>` activities, `S<id>` steps, `R<id>`
+releases. Every id argument also takes an exact, case-insensitive name when it is unique; an
+unknown or ambiguous one is refused before anything is written. Every edit is live: open maps
+update as you go.
+
+```
+./hamaca map [--json]
+./hamaca map activity add "<name>" [--before A|--after A]
+./hamaca map activity set <A> [--name "<new>"] [--before A|--after A]
+./hamaca map activity rm <A>
+./hamaca map step add "<name>" --activity <A> [--before S|--after S]
+./hamaca map step set <S> [--name "<new>"] [--activity <A>] [--before S|--after S]
+./hamaca map step rm <S>
+./hamaca map release add|set|rm …          (same shape as activity, R ids)
+./hamaca map card <REF> --step <S> [--release <R>|--release none] [--before REF|--after REF]
+./hamaca map card <REF> --unmap
+./hamaca map card new "<title>" --step <S> [--release <R>] [--before REF|--after REF] [--description @file|-|text]
+```
+
+Omitting `--release` keeps the card's release. A card's `--before`/`--after` must name a card
+already in the target cell. `rm` is refused while cards still sit in that activity, step or
+release: move them first.
 
 ## Working inside a flow
 

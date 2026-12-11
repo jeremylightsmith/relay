@@ -61,8 +61,8 @@ USAGE = None   # the running `hamaca start`'s HarnessUsageBook (RE436); None out
 # not merely past the merge-base's — and paste the new fingerprint below. bin/test_hamaca.py's
 # RunnerVersionBumpGuardTest (RE425) enforces the bump and RunnerFingerprintGuardTest prints
 # the value to paste.
-RUNNER_VERSION = 104
-RUNNER_FINGERPRINT = "42fc4b55bc53ff42d72b4b68f27e3c24677cffec056c8d9968633bd95af90fb5"
+RUNNER_VERSION = 105
+RUNNER_FINGERPRINT = "c363db39e391e4309af8ce5522a249446f717aa57bab58eb8369a07bf7cf8869"
 BOARD_URL = ""
 
 # The three constant lines above are masked out of the hash: satisfying the guard (bump the
@@ -2164,6 +2164,215 @@ def cmd_stage_rm(args):
     stage = resolve_main_stage(args.stage, list_stages())
     removed = api("DELETE", f"/api/stages/{stage['id']}")["data"]
     emit(args, removed, f"removed stage {removed['name']}")
+
+
+# ============================ story map (RE526) ============================
+#
+# `hamaca map` reads and edits the board's story map over /api/story-map. Every command makes at
+# most ONE GET /api/story-map and resolves its A/S/R ids and names against it client-side, so a
+# refusal (unknown, ambiguous, anchor outside the cell) writes nothing.
+
+# kind -> (id prefix, plural, API collection path)
+MAP_KINDS = {
+    "activity": ("A", "activities", "/api/story-map/activities"),
+    "step": ("S", "steps", "/api/story-map/steps"),
+    "release": ("R", "releases", "/api/story-map/releases"),
+}
+NO_RELEASE = "(No release)"
+NO_STEP = "(no step)"
+
+
+def get_story_map():
+    return api("GET", "/api/story-map")["data"]
+
+
+def _map_steps(m):
+    return [s for a in m["activities"] for s in a["steps"]]
+
+
+def _map_items(m, kind):
+    return _map_steps(m) if kind == "step" else m[MAP_KINDS[kind][1]]
+
+
+def _map_id(kind, item):
+    return f"{MAP_KINDS[kind][0]}{item['id']}"
+
+
+def resolve_map_item(kind, token, items):
+    """An activity, step or release by `A12`-style id (prefix case-insensitive), bare integer
+    id, or exact case-insensitive name. An unknown token lists the choices; a duplicated name is
+    refused with its ids rather than silently taking the first (as resolve_main_stage)."""
+    prefix, plural, _path = MAP_KINDS[kind]
+    as_id = re.fullmatch(rf"[{prefix}{prefix.lower()}]?(\d+)", token.strip())
+    if as_id:
+        matches = [i for i in items if i["id"] == int(as_id.group(1))]
+    else:
+        matches = [i for i in items if i["name"].casefold() == token.casefold()]
+    if not matches:
+        die(f'no {kind} "{token}". {plural}: '
+            + (", ".join(f"{_map_id(kind, i)} {i['name']}" for i in items) or "(none)"))
+    if len(matches) > 1:
+        die(f'{kind} name "{token}" is ambiguous — '
+            + ", ".join(_map_id(kind, i) for i in matches) + "; pass the id")
+    return matches[0]
+
+
+def _map_anchor_token(args):
+    """The one --before/--after given, as (key, token), or None. Both is a refusal."""
+    if args.before is not None and args.after is not None:
+        die("--before and --after are exclusive")
+    for key in ("before", "after"):
+        if getattr(args, key) is not None:
+            return key, getattr(args, key)
+    return None
+
+
+def _cell_label(m, step_id, release_id):
+    steps = {s["id"]: s["name"] for s in _map_steps(m)}
+    releases = {r["id"]: r["name"] for r in m["releases"]}
+    return (f"{steps.get(step_id, NO_STEP) if step_id is not None else NO_STEP} · "
+            f"{releases.get(release_id, NO_RELEASE) if release_id is not None else NO_RELEASE}")
+
+
+def format_story_map(m):
+    lines = []
+    for a in m["activities"]:
+        lines.append(f"{_map_id('activity', a)}  {a['name']}")
+        lines.extend(f"  {_map_id('step', s)}  {s['name']}" for s in a["steps"])
+    lines += ["", "Releases:"]
+    lines.extend(f"{_map_id('release', r)}  {r['name']}" for r in m["releases"])
+    cells = {}
+    for c in m["cards"]:
+        cells.setdefault((c["step_id"], c["release_id"]), []).append(c)
+    for (step_id, release_id), cards in cells.items():
+        lines += ["", _cell_label(m, step_id, release_id)]
+        lines.extend(f"  {c['ref']} · {c['title']} · {c['stage']}" for c in cards)
+    lines += ["", f"{m['unmapped_count']} unmapped"]
+    return "\n".join(lines)
+
+
+def cmd_map(args):
+    m = get_story_map()
+    emit(args, m, format_story_map(m))
+
+
+def _structure_line(kind, item):
+    return f"✓ {_map_id(kind, item)} {item['name']}"
+
+
+def _structure_anchor(kind, args, siblings):
+    anchor = _map_anchor_token(args)
+    if anchor is None:
+        return {}
+    key, token = anchor
+    return {key: resolve_map_item(kind, token, siblings)["id"]}
+
+
+def _map_structure_add(kind, args):
+    _map_anchor_token(args)
+    m = get_story_map()
+    body = {"name": args.name}
+    siblings = _map_items(m, kind)
+    if kind == "step":
+        activity = resolve_map_item("activity", args.activity, m["activities"])
+        body["activity_id"] = activity["id"]
+        siblings = activity["steps"]
+    body.update(_structure_anchor(kind, args, siblings))
+    item = api("POST", MAP_KINDS[kind][2], body)["data"]
+    emit(args, item, _structure_line(kind, item))
+
+
+def _map_structure_set(kind, args):
+    options = [args.new_name, args.before, args.after, getattr(args, "activity", None)]
+    if all(o is None for o in options):
+        die(f"map {kind} set: nothing to change — pass at least one option")
+    _map_anchor_token(args)
+    m = get_story_map()
+    item = resolve_map_item(kind, args.item, _map_items(m, kind))
+    body = {} if args.new_name is None else {"name": args.new_name}
+    siblings = _map_items(m, kind)
+    if kind == "step":
+        if args.activity is not None:
+            activity = resolve_map_item("activity", args.activity, m["activities"])
+            body["activity_id"] = activity["id"]
+        else:
+            activity = next(a for a in m["activities"] if a["id"] == item["activity_id"])
+        siblings = activity["steps"]
+    body.update(_structure_anchor(kind, args, siblings))
+    updated = api("PATCH", f"{MAP_KINDS[kind][2]}/{item['id']}", body)["data"]
+    emit(args, updated, _structure_line(kind, updated))
+
+
+def _map_structure_rm(kind, args):
+    item = resolve_map_item(kind, args.item, _map_items(get_story_map(), kind))
+    result = api("DELETE", f"{MAP_KINDS[kind][2]}/{item['id']}", soft_conflict=True)
+    if "error" in result:
+        error = result["error"]
+        die("refused: " + (error.get("message") or error.get("code", "conflict")))
+    removed = result["data"]
+    emit(args, removed, f"✓ removed {_map_id(kind, removed)} {removed['name']}")
+
+
+def cmd_map_structure(args):
+    {"add": _map_structure_add, "set": _map_structure_set,
+     "rm": _map_structure_rm}[args.verb](args.map_kind, args)
+
+
+def _card_cell_body(args, m, moving_ref=None):
+    """The `step_id` / `release_id` / anchor body for placing (or creating) a card into a cell,
+    with the anchor card checked client-side to be in that cell."""
+    step = resolve_map_item("step", args.step, _map_steps(m))
+    body = {"step_id": step["id"]}
+    by_ref = {c["ref"].upper(): c for c in m["cards"]}
+    if args.release is None:
+        moving = by_ref.get((moving_ref or "").upper())
+        release_id = moving["release_id"] if moving else None
+    elif args.release.casefold() == "none":
+        release_id = body["release_id"] = None
+    else:
+        release_id = body["release_id"] = resolve_map_item("release", args.release,
+                                                           m["releases"])["id"]
+    anchor = _map_anchor_token(args)
+    if anchor is not None:
+        key, token = anchor
+        card = by_ref.get(token.upper())
+        if card is None or (card["step_id"], card["release_id"]) != (step["id"], release_id):
+            die(f"{token} is not in {_cell_label(m, step['id'], release_id)}")
+        body[key] = card["ref"]
+    return body
+
+
+def cmd_map_card(args):
+    creating = args.ref == "new"
+    if creating and not args.title:
+        die('map card new needs a title: map card new "<title>" --step S')
+    if not creating and args.title:
+        die(f'map card {args.ref} takes no title — map card new "<title>" creates a card')
+    if not creating and args.description is not None:
+        die("--description applies only to map card new")
+    if args.unmap:
+        if creating or any(v is not None for v in (args.step, args.release, args.before,
+                                                   args.after)):
+            die("--unmap takes no other option")
+        card = api("DELETE", f"/api/cards/{args.ref}/story-map")["data"]
+        emit(args, card, f"✓ {card['ref']} → tray")
+        return
+    if args.step is None:
+        die("map card: pass --step S to place it in a cell, or --unmap to take it off the map")
+    _map_anchor_token(args)
+    m = get_story_map()
+    if creating:
+        body = {"title": args.title, **_card_cell_body(args, m)}
+        if args.description is not None:
+            body["description"] = read_arg(args.description)
+        card = api("POST", "/api/story-map/cards", body)["data"]
+        prefix = "✓ created "
+    else:
+        card = api("PUT", f"/api/cards/{args.ref}/story-map",
+                   _card_cell_body(args, m, args.ref))["data"]
+        prefix = "✓ "
+    emit(args, card,
+         f"{prefix}{card['ref']} → {_cell_label(m, card['step_id'], card['release_id'])}")
 
 
 def cmd_comment(args):
@@ -8228,6 +8437,7 @@ COMMANDS = (
     ("Cards", "board", "show the board: its stages and their cards"),
     ("Cards", "stages", "list the board's stages and their settings"),
     ("Cards", "stage", "add, configure, move, toggle substages on, or remove a stage"),
+    ("Cards", "map", "show or edit the board's story map (activities, steps, releases, card placement)"),
     ("Cards", "card", "show one card"),
     ("Cards", "search", "find a card by ref or title"),
     ("Cards", "create", "create a card"),
@@ -8420,6 +8630,55 @@ def build_parser():
     verb(st, "rm", cmd_stage_rm,
          "remove a main stage (refused while it holds cards or a flow or the intake uses it)",
          stage_arg)
+
+    # RE526 — `hamaca map`: bare, it shows the map (so its verbs are optional, unlike verbs());
+    # `map activity|step|release add|set|rm` and `map card` edit it.
+    mp = add("map", cmd_map, json_flag=True)
+    kinds = mp.add_subparsers(dest="map_kind", metavar="<what>", required=False,
+                              help="activity, step, release or card; omit to show the map")
+
+    def map_anchor(vp, kind_word):
+        vp.add_argument("--before", metavar=kind_word,
+                        help=f"place it just before this {kind_word.lower()} (id or name)")
+        vp.add_argument("--after", metavar=kind_word,
+                        help=f"place it just after this {kind_word.lower()} (id or name)")
+
+    for kind in MAP_KINDS:
+        prefix = MAP_KINDS[kind][0]
+        item_arg = ("item", f"the {kind}: its id ({prefix}12) or exact name")
+        a_kind = f"an {kind}" if kind[0] in "aeiou" else f"a {kind}"
+        kp = kinds.add_parser(kind, help=f"add, rename, reorder or remove {a_kind}",
+                              description=f"add, rename, reorder or remove {a_kind}", **kwargs)
+        kv = kp.add_subparsers(dest="verb", metavar="<verb>", required=True,
+                               help="the verb to run")
+        ka = verb(kv, "add", cmd_map_structure, f"add {a_kind}",
+                  ("name", f"the new {kind}'s name"))
+        ks = verb(kv, "set", cmd_map_structure, f"rename or move {a_kind}", item_arg)
+        ks.add_argument("--name", dest="new_name", metavar="NAME", help="rename it")
+        if kind == "step":
+            ka.add_argument("--activity", required=True, metavar="A",
+                            help="the activity to add it to (id or name)")
+            ks.add_argument("--activity", metavar="A",
+                            help="move it to this activity (id or name)")
+        map_anchor(ka, prefix)
+        map_anchor(ks, prefix)
+        verb(kv, "rm", cmd_map_structure,
+             f"remove {a_kind} (refused while cards still sit in it)", item_arg)
+    mc = kinds.add_parser("card", help="place a card in a cell, unmap it, or create one in a cell",
+                          description="place a card in a cell, unmap it, or create one in a cell",
+                          **kwargs)
+    mc.add_argument("ref", help='the card ref, or "new" to create a card')
+    mc.add_argument("title", nargs="?", help='the new card\'s title (only with "new")')
+    mc.add_argument("--step", metavar="S", help="the target step (id or name)")
+    mc.add_argument("--release", metavar="R|none",
+                    help="the target release, or none for (No release); omit to keep it")
+    mc.add_argument("--before", metavar="REF", help="place it just before this card in the cell")
+    mc.add_argument("--after", metavar="REF", help="place it just after this card in the cell")
+    mc.add_argument("--unmap", action="store_true", help="take it off the map (to the tray)")
+    mc.add_argument("--description", metavar="TEXT",
+                    help='the new card\'s description: text, "-" for stdin, or @path')
+    json_flags(mc)
+    mc.set_defaults(func=cmd_map_card)
     add("card", cmd_card, "ref", json_flag=True)
     sr = add("search", cmd_search, "query", json_flag=True)
     sr.add_argument("--archived", action="store_true",

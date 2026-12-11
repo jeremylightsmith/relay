@@ -60,26 +60,38 @@ defmodule Hamaca.StoryMap do
 
   **Seeding.** The three seeded swimlanes are `Schemas.Release.seed_names/0` — the one
   definition. `Hamaca.Boards.create_board/2` inserts them inside its own transaction
-  (`Hamaca.Boards` must not depend on this context: `StoryMap -> Cards -> Boards` already
-  exists, so the reverse edge would be a boundary cycle). The
+  (`Hamaca.Boards` must not depend on this context: `StoryMap -> Boards` already exists, so
+  the reverse edge would be a boundary cycle). The
   `backfill_story_map_releases` migration carries the one deliberate frozen copy of that list.
   """
 
-  use Boundary, deps: [Hamaca.Cards, Hamaca.Events, Hamaca.Repo, Schemas]
+  use Boundary, deps: [Hamaca.Boards, Hamaca.Cards, Hamaca.Events, Hamaca.Repo, Schemas]
 
   import Ecto.Query
 
   alias Ecto.Changeset
+  alias Hamaca.Boards
   alias Hamaca.Cards
   alias Hamaca.Events
   alias Hamaca.Repo
   alias Schemas.Board
   alias Schemas.Card
   alias Schemas.Release
+  alias Schemas.Stage
   alias Schemas.StoryActivity
   alias Schemas.StoryStep
 
   @pubsub Hamaca.PubSub
+
+  @typedoc """
+  Where an activity, step or release lands relative to a sibling (RE526): before or after that
+  sibling's **id**, or `nil` for "append last". Always validated against the siblings before
+  anything is written, so a bad anchor leaves the map unchanged.
+  """
+  @type anchor :: nil | {:before | :after, integer()}
+
+  @typedoc "Where a card lands in its cell: before or after a sibling **card**, or `nil` to append."
+  @type card_anchor :: nil | {:before | :after, Card.t()}
 
   # RE257 — the ONE definition of the shared story-map view key set and its defaults
   # (AGENTS.md: a magic value is defined exactly once). Nothing anywhere else re-types the
@@ -151,6 +163,21 @@ defmodule Hamaca.StoryMap do
 
     Repo.all(from r in Release, where: r.board_id == ^id, order_by: [asc: r.position, asc: r.id])
   end
+
+  @doc """
+  One of `board`'s activities by id, or `nil` — another board's activity is `nil` too, so a
+  caller (the agent API, RE526) never needs a second ownership check.
+  """
+  @spec get_activity(Board.t() | integer(), integer()) :: StoryActivity.t() | nil
+  def get_activity(board, id), do: Repo.get_by(StoryActivity, id: id, board_id: board_id(board))
+
+  @doc "`get_activity/2` for a step."
+  @spec get_step(Board.t() | integer(), integer()) :: StoryStep.t() | nil
+  def get_step(board, id), do: Repo.get_by(StoryStep, id: id, board_id: board_id(board))
+
+  @doc "`get_activity/2` for a release."
+  @spec get_release(Board.t() | integer(), integer()) :: Release.t() | nil
+  def get_release(board, id), do: Repo.get_by(Release, id: id, board_id: board_id(board))
 
   @doc """
   The `position` a newly appended activity, step or release takes: one past the highest in
@@ -238,7 +265,7 @@ defmodule Hamaca.StoryMap do
   **unmaps** every card that pointed at either; `release_id` is untouched.
   """
   def delete_activity(%StoryActivity{} = activity) do
-    guarded_delete(activity, :story_activity_id, activity.id, activity.board_id)
+    guarded_delete(activity)
   end
 
   @doc "Rewrites the given activities' `position` to `1..n`; ids not on this board are ignored."
@@ -360,7 +387,7 @@ defmodule Hamaca.StoryMap do
   are none.
   """
   def delete_step(%StoryStep{} = step) do
-    guarded_delete(step, :story_step_id, step.id, step.board_id)
+    guarded_delete(step)
   end
 
   @doc "Creates a release (swimlane) on `board`."
@@ -392,19 +419,19 @@ defmodule Hamaca.StoryMap do
   releases as one synthetic `(No release)` lane.
   """
   def delete_release(%Release{} = release) do
-    guarded_delete(release, :release_id, release.id, release.board_id)
+    guarded_delete(release)
   end
 
   # The count and the delete run in ONE transaction, so a card assigned concurrently cannot
   # slip through the gap between them. `{:error, :not_empty}` is a deliberately new shape
   # alongside the existing `{:ok, _} | {:error, changeset}`: the greyed ✕ is UI only, and a
   # forged event must not delete a structure that still holds cards.
-  defp guarded_delete(record, field, id, board_id) do
+  defp guarded_delete(record) do
     fn ->
-      if holds_cards?(field, id, board_id), do: Repo.rollback(:not_empty), else: delete_or_rollback(record)
+      if Repo.exists?(holding_query(record)), do: Repo.rollback(:not_empty), else: delete_or_rollback(record)
     end
     |> Repo.transaction()
-    |> broadcast_changed(board_id)
+    |> broadcast_changed(record.board_id)
   end
 
   defp delete_or_rollback(record) do
@@ -414,19 +441,179 @@ defmodule Hamaca.StoryMap do
     end
   end
 
+  @doc """
+  How many cards still hold `structure` (RE526): the non-archived cards on its board pointing at
+  it. The **same** rule `delete_activity/1`, `delete_step/1` and `delete_release/1` refuse on —
+  both read one query — so the number a refusal quotes is the number that refused it.
+  """
+  @spec count_cards(StoryActivity.t() | StoryStep.t() | Release.t()) :: non_neg_integer()
+  def count_cards(structure), do: structure |> holding_query() |> Repo.aggregate(:count)
+
+  @doc """
+  The one sentence a `:not_empty` refusal is reported with (RE526) — the agent API returns it
+  and `./hamaca map` prints it after `refused: `.
+
+      not_empty_message("MVP", 2) #=> ~s("MVP" still holds 2 cards — move them first)
+  """
+  @spec not_empty_message(String.t(), non_neg_integer()) :: String.t()
+  def not_empty_message(name, count), do: ~s("#{name}" still holds #{count} cards — move them first)
+
   # "Non-empty" is ONE rule for all three structures: any non-archived card on this board
   # pointing at it. `is_nil(archived_at)` is not optional — `Hamaca.Cards.list_cards/1` never
   # shows archived cards, so the story map counts 0 and renders an ENABLED ✕; without the
   # filter the server would then refuse that click, which is a dead button.
-  defp holds_cards?(field, id, board_id) do
-    Repo.exists?(
-      from c in Card,
-        where: c.board_id == ^board_id and is_nil(c.archived_at) and field(c, ^field) == ^id
-    )
+  defp holding_query(%{id: id, board_id: board_id} = structure) do
+    field = holding_field(structure)
+
+    from c in Card,
+      where: c.board_id == ^board_id and is_nil(c.archived_at) and field(c, ^field) == ^id
   end
+
+  defp holding_field(%StoryActivity{}), do: :story_activity_id
+  defp holding_field(%StoryStep{}), do: :story_step_id
+  defp holding_field(%Release{}), do: :release_id
 
   @doc "Rewrites the given releases' `position` to `1..n`; ids not on this board are ignored."
   def reorder_releases(board, ids) when is_list(ids), do: reorder(Release, board_id(board), ids)
+
+  @doc """
+  Creates an activity placed relative to a sibling (RE526). `attrs` holds only `name` (string
+  or atom key); the position is `next_position/1` — the append — and a non-nil `anchor` then
+  moves the new row with `insert_at/4` + `reorder_activities/2`. The anchor is validated
+  **before** the insert: one that is not an activity of this board is
+  `{:error, :invalid_anchor}` and writes nothing. The returned struct carries its final
+  `position`.
+  """
+  @spec create_activity_at(Board.t() | integer(), map(), anchor()) ::
+          {:ok, StoryActivity.t()} | {:error, Changeset.t()} | {:error, :invalid_anchor}
+  def create_activity_at(board, attrs, anchor) do
+    siblings = list_activities(board)
+
+    create_at(ids(siblings), anchor, fn -> create_activity(board, name_attrs(attrs, siblings)) end, &reorder_activity/2)
+  end
+
+  @doc "`create_activity_at/3` for a release (swimlane): the anchor must be a release of this board."
+  @spec create_release_at(Board.t() | integer(), map(), anchor()) ::
+          {:ok, Release.t()} | {:error, Changeset.t()} | {:error, :invalid_anchor}
+  def create_release_at(board, attrs, anchor) do
+    siblings = list_releases(board)
+
+    create_at(ids(siblings), anchor, fn -> create_release(board, name_attrs(attrs, siblings)) end, &reorder_release/2)
+  end
+
+  @doc """
+  `create_activity_at/3` for a step under `activity`: the anchor must be a step **of that
+  activity** (a step of a sibling activity is `{:error, :invalid_anchor}`). The new step is
+  placed with `move_step/3`, given the activity's full order including the new step.
+  """
+  @spec create_step_at(StoryActivity.t(), map(), anchor()) ::
+          {:ok, StoryStep.t()} | {:error, Changeset.t()} | {:error, :invalid_anchor}
+  def create_step_at(%StoryActivity{} = activity, attrs, anchor) do
+    siblings = activity_steps(activity.board_id, activity.id)
+
+    create_at(ids(siblings), anchor, fn -> create_step(activity, name_attrs(attrs, siblings)) end, &reorder_step/2)
+  end
+
+  @doc """
+  Checks a rename of an activity, step or release **without writing it** (RE526): `:ok`, or the
+  `{:error, changeset}` the matching `update_*` would return. A caller that both moves and
+  renames checks the name first, so a refused name never leaves a committed move behind.
+  """
+  @spec validate_rename(StoryActivity.t() | StoryStep.t() | Release.t(), term()) :: :ok | {:error, Changeset.t()}
+  def validate_rename(%schema{} = record, name) when schema in [StoryActivity, StoryStep, Release] do
+    case record |> schema.changeset(%{name: name}) |> Changeset.apply_action(:update) do
+      {:ok, _valid} -> :ok
+      {:error, changeset} -> {:error, changeset}
+    end
+  end
+
+  @doc """
+  Moves `activity` before or after a sibling activity — `insert_at/4` over the board's current
+  order, then `reorder_activities/2`. A `nil` anchor is a no-op `{:ok, activity}`; an anchor that
+  is not an activity of this board is `{:error, :invalid_anchor}`.
+  """
+  @spec reposition_activity(StoryActivity.t(), anchor()) :: {:ok, StoryActivity.t()} | {:error, :invalid_anchor}
+  def reposition_activity(%StoryActivity{} = activity, anchor) do
+    reposition_at(activity, ids(list_activities(activity.board_id)), anchor, &reorder_activity/2)
+  end
+
+  @doc "`reposition_activity/2` for a release."
+  @spec reposition_release(Release.t(), anchor()) :: {:ok, Release.t()} | {:error, :invalid_anchor}
+  def reposition_release(%Release{} = release, anchor) do
+    reposition_at(release, ids(list_releases(release.board_id)), anchor, &reorder_release/2)
+  end
+
+  @doc """
+  Moves `step` into `target_activity_id` (its own or another on this board) before or after a
+  step of that activity, or last when `anchor` is `nil`, through `move_step/3` — so its mapped
+  cards follow it by derivation. An anchor that is not a step of the target activity is
+  `{:error, :invalid_anchor}`; a target activity on another board is `move_step/3`'s
+  `{:error, changeset}`.
+  """
+  @spec reposition_step(StoryStep.t(), integer(), anchor()) ::
+          {:ok, StoryStep.t()} | {:error, Changeset.t()} | {:error, :invalid_anchor}
+  def reposition_step(%StoryStep{} = step, target_activity_id, anchor) do
+    ids = ids(activity_steps(step.board_id, target_activity_id))
+
+    with :ok <- validate_anchor(ids, anchor) do
+      move_step(step, target_activity_id, order_with(ids, step.id, anchor))
+    end
+  end
+
+  # Validate first, then create (appended), then — anchored — move the new row into place. A bad
+  # anchor therefore never leaves an appended row behind.
+  defp create_at(sibling_ids, anchor, create, reorder) do
+    with :ok <- validate_anchor(sibling_ids, anchor),
+         {:ok, created} <- create.() do
+      reposition(created, sibling_ids ++ [created.id], anchor, reorder)
+    end
+  end
+
+  defp reposition_at(record, sibling_ids, anchor, reorder) do
+    with :ok <- validate_anchor(sibling_ids, anchor), do: reposition(record, sibling_ids, anchor, reorder)
+  end
+
+  defp reposition(record, _ids, nil, _reorder), do: {:ok, record}
+  defp reposition(record, ids, anchor, reorder), do: reorder.(record, order_with(ids, record.id, anchor))
+
+  # `nil` appends: a target not in the list is insert_at/4's own "append" rule, so the order has
+  # one definition whether or not there is an anchor.
+  defp order_with(ids, id, nil), do: insert_at(ids, id, nil, :after)
+  defp order_with(ids, id, {side, target_id}), do: insert_at(ids, id, target_id, side)
+
+  defp validate_anchor(_ids, nil), do: :ok
+  defp validate_anchor(ids, {side, id}) when side in @drop_sides, do: if(id in ids, do: :ok, else: invalid_anchor())
+  defp validate_anchor(_ids, _anchor), do: invalid_anchor()
+
+  defp invalid_anchor, do: {:error, :invalid_anchor}
+
+  defp reorder_activity(%StoryActivity{} = activity, ids) do
+    :ok = reorder_activities(activity.board_id, ids)
+    {:ok, Repo.reload!(activity)}
+  end
+
+  defp reorder_release(%Release{} = release, ids) do
+    :ok = reorder_releases(release.board_id, ids)
+    {:ok, Repo.reload!(release)}
+  end
+
+  defp reorder_step(%StoryStep{} = step, ids), do: move_step(step, step.story_activity_id, ids)
+
+  defp activity_steps(board_id, activity_id) do
+    Repo.all(
+      from t in StoryStep,
+        where: t.board_id == ^board_id and t.story_activity_id == ^activity_id,
+        order_by: [asc: t.position, asc: t.id]
+    )
+  end
+
+  # The API sends string keys and `cast` refuses a map mixing string and atom keys, so the
+  # create attrs are rebuilt rather than `Map.put/3`-ed onto.
+  defp name_attrs(attrs, siblings) do
+    %{name: Map.get(attrs, "name", Map.get(attrs, :name)), position: next_position(siblings)}
+  end
+
+  defp ids(records), do: Enum.map(records, & &1.id)
 
   @doc """
   Places `card` on the story map. `attrs` is an atom-keyed map of `:story_activity_id`,
@@ -525,6 +712,115 @@ defmodule Hamaca.StoryMap do
     assign_card(card, %{})
   end
 
+  @doc """
+  Places `card` in a cell relative to a sibling card (RE526) — `assign_card/2` with the
+  `:position` computed from `:anchor`. `placement` is `assign_card/2`'s attrs plus an optional
+  `:anchor` (`t:card_anchor/0`).
+
+  The anchor must be a non-archived card on this board, in the **target** cell, and not `card`
+  itself — anything else is `{:error, :invalid_anchor}` and writes nothing. The index is the
+  anchor's 0-based index among the cell's *other* cards (the cell's display order), +1 for
+  `:after`. With no anchor the card is appended.
+  """
+  @spec place_card(Card.t(), %{
+          required(:story_step_id) => integer(),
+          required(:release_id) => integer() | nil,
+          optional(:anchor) => card_anchor()
+        }) :: {:ok, Card.t()} | {:error, Changeset.t()} | {:error, :invalid_anchor}
+  def place_card(%Card{} = card, placement) when is_map(placement) do
+    {anchor, placement} = Map.pop(placement, :anchor)
+
+    with {:ok, index} <- anchor_index(card, placement, anchor) do
+      assign_card(card, Map.put(placement, :position, index))
+    end
+  end
+
+  @doc """
+  Creates a card straight into a story-map cell — the one write behind both `HamacaWeb.BoardLive`'s
+  inline ＋ composer and the agent API (RE526).
+
+  `card_attrs` are `Hamaca.Cards.create_card/3`'s (string keys from the web: `"title"`,
+  `"description"`); `placement` is `assign_card/2`'s attrs plus an optional `:anchor`
+  (`t:card_anchor/0`). In order:
+
+    1. the anchor is resolved to an index — an invalid one is `{:error, :invalid_anchor}` and
+       nothing is written;
+    2. the card is created in the board's intake stage (`Hamaca.Boards.intake_stage/1`; a board
+       with no stage is `{:error, :no_intake_stage}`, a bad title `{:error, changeset}`) — a card
+       must exist before it can be placed;
+    3. it is placed with `assign_card/2`.
+
+  Step 3 is **soft**: the placement's ids came off a rendered grid or an agent's earlier read,
+  so the only way it fails is a race (the structure was deleted in between). The card still
+  exists in the intake stage and simply shows up in the tray — `{:ok, created_card}` with
+  `story_activity_id: nil` — rather than an error for a card that was in fact created. On
+  success the **placed** card is returned. Both writes broadcast `{:card_upserted, card}`, so
+  the board column and the map update live.
+  """
+  @spec create_card_in_cell(Board.t(), map(), map(), Cards.actor()) ::
+          {:ok, Card.t()} | {:error, Changeset.t()} | {:error, :invalid_anchor} | {:error, :no_intake_stage}
+  def create_card_in_cell(%Board{} = board, card_attrs, placement, actor) when is_map(placement) do
+    {anchor, placement} = Map.pop(placement, :anchor)
+
+    with {:ok, index} <- anchor_index(%Card{board_id: board.id}, placement, anchor),
+         {:ok, stage} <- intake_stage(board),
+         {:ok, card} <- Cards.create_card(stage, card_attrs, actor) do
+      case assign_card(card, Map.put(placement, :position, index)) do
+        {:ok, placed} -> {:ok, placed}
+        {:error, _race} -> {:ok, card}
+      end
+    end
+  end
+
+  defp intake_stage(board) do
+    case Boards.intake_stage(board) do
+      %Stage{} = stage -> {:ok, stage}
+      nil -> {:error, :no_intake_stage}
+    end
+  end
+
+  # The anchor's 0-based slot among the target cell's OTHER cards (`card` excluded, so an
+  # in-cell move does not shift by one), +1 for `:after` — `assign_card/2`'s `:position`. The
+  # cell is resolved the way assign_card/2 resolves it, so "same cell" has one meaning; a
+  # placement that does not resolve has no cell, so no anchor can be in it.
+  defp anchor_index(_card, _placement, nil), do: {:ok, nil}
+
+  defp anchor_index(%Card{} = card, placement, {side, %Card{id: anchor_id}}) when side in @drop_sides do
+    with {:ok, cell} <- resolve_placement(card, placement),
+         cell_ids = Repo.all(from c in cell_query(struct(card, cell)), select: c.id),
+         index when is_integer(index) <- Enum.find_index(cell_ids, &(&1 == anchor_id)) do
+      {:ok, index + side_offset(side)}
+    else
+      _invalid -> invalid_anchor()
+    end
+  end
+
+  defp anchor_index(_card, _placement, _anchor), do: invalid_anchor()
+
+  @doc """
+  The board's non-archived **mapped** cards (`story_activity_id` set), cell by cell: ordered by
+  activity id, step id, release id, then within a cell by the cell's display order — the one
+  `assign_card/2` renumbers against (a nil `story_map_position` sorts after the set ones).
+  """
+  @spec list_mapped_cards(Board.t()) :: [Card.t()]
+  def list_mapped_cards(%Board{id: board_id}) do
+    query =
+      from c in Card,
+        where: c.board_id == ^board_id and is_nil(c.archived_at) and not is_nil(c.story_activity_id),
+        order_by: [asc: c.story_activity_id, asc: c.story_step_id, asc: c.release_id]
+
+    query |> cell_order() |> Repo.all()
+  end
+
+  @doc "How many of the board's non-archived cards are **unmapped** (in the tray)."
+  @spec count_unmapped(Board.t()) :: non_neg_integer()
+  def count_unmapped(%Board{id: board_id}) do
+    Repo.aggregate(
+      from(c in Card, where: c.board_id == ^board_id and is_nil(c.archived_at) and is_nil(c.story_activity_id)),
+      :count
+    )
+  end
+
   # The placement write and the cell renumber are one transaction, so a failure leaves neither.
   defp write_placement(%Card{} = card, placement, index) do
     Repo.transaction(fn -> place!(card, placement, index) end)
@@ -568,16 +864,25 @@ defmodule Hamaca.StoryMap do
   # so a renumber never reshuffles what the user is looking at. Archived cards are excluded:
   # `Cards.list_cards/1` never shows them, so letting one consume an index would shift the
   # visible order for no reason. `type/2` because Ecto cannot infer a nil parameter's type
-  # inside a fragment.
+  # inside a fragment. A card not yet created (`id: nil`, create_card_in_cell/4's anchor lookup)
+  # has nothing to exclude.
   defp cell_query(%Card{} = card) do
-    from c in Card,
-      where:
-        c.board_id == ^card.board_id and c.id != ^card.id and is_nil(c.archived_at) and
-          fragment("? IS NOT DISTINCT FROM ?", c.story_activity_id, type(^card.story_activity_id, :integer)) and
-          fragment("? IS NOT DISTINCT FROM ?", c.story_step_id, type(^card.story_step_id, :integer)) and
-          fragment("? IS NOT DISTINCT FROM ?", c.release_id, type(^card.release_id, :integer)),
-      order_by: [asc: c.story_map_position, asc: c.stage_id, asc: c.position, asc: c.id]
+    query =
+      from c in Card,
+        where:
+          c.board_id == ^card.board_id and is_nil(c.archived_at) and
+            fragment("? IS NOT DISTINCT FROM ?", c.story_activity_id, type(^card.story_activity_id, :integer)) and
+            fragment("? IS NOT DISTINCT FROM ?", c.story_step_id, type(^card.story_step_id, :integer)) and
+            fragment("? IS NOT DISTINCT FROM ?", c.release_id, type(^card.release_id, :integer))
+
+    query = if card.id, do: where(query, [c], c.id != ^card.id), else: query
+
+    cell_order(query)
   end
+
+  # The ONE within-cell display order — cell_query/1 renumbers against it and
+  # list_mapped_cards/1 reads with it, so what the API lists is what the grid shows.
+  defp cell_order(query), do: order_by(query, [c], asc: c.story_map_position, asc: c.stage_id, asc: c.position, asc: c.id)
 
   defp clamp_index(nil, count), do: count
   defp clamp_index(index, count) when is_integer(index), do: index |> max(0) |> min(count)

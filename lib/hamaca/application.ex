@@ -19,6 +19,10 @@ defmodule Hamaca.Application do
         # RE257 — story-map presence (roster + cursor topics). Requires Phoenix.PubSub above.
         # Touches no database, so it is safe to start in every environment including test.
         Hamaca.Presence,
+        # RE526 — the story map's agent faces: one session per {board_id, api_key_id}, started by
+        # Hamaca.Presence.touch_agent/3. No database, so it starts in every environment too.
+        {Registry, keys: :unique, name: Hamaca.Presence.AgentRegistry},
+        Hamaca.Presence.AgentSupervisor,
         HamacaWeb.ApiLog,
         Hamaca.BoardWatch,
         # RLY-133: server-side dispatch. Capacity store (fed by the runner heartbeat), the per-board

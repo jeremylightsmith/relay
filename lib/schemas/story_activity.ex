@@ -15,6 +15,8 @@ defmodule Schemas.StoryActivity do
 
   import Ecto.Changeset
 
+  @type t :: %__MODULE__{}
+
   schema "story_activities" do
     field :name, :string
     field :position, :integer
@@ -36,7 +38,7 @@ defmodule Schemas.StoryActivity do
   def changeset(activity, attrs) do
     activity
     |> cast(attrs, [:name, :position])
-    |> update_change(:name, &String.trim/1)
+    |> update_change(:name, &trim_name/1)
     |> validate_required([:name, :position])
     |> validate_length(:name, min: 1, max: max_name_length())
   end
@@ -47,4 +49,11 @@ defmodule Schemas.StoryActivity do
   `varchar(255)` column.
   """
   def max_name_length, do: 80
+
+  @doc """
+  Trims a story-map name — shared by `Schemas.StoryStep` and `Schemas.Release`. `nil`-safe: a
+  blank rename casts to a `nil` change, which `validate_required/2` then refuses.
+  """
+  def trim_name(name) when is_binary(name), do: String.trim(name)
+  def trim_name(nil), do: nil
 end

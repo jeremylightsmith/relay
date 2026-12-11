@@ -2725,21 +2725,17 @@ defmodule HamacaWeb.BoardLive do
     {:noreply, assign(socket, :story_map_compose, nil)}
   end
 
-  # Creates THEN assigns, in that order — a card must exist before it can be placed. Both writes
-  # broadcast: the board's {:card_upserted, _} stream surgery puts the card in the intake column
-  # live, and refresh_story_map/1 puts it in the cell. On success the composer reopens empty in
-  # the same cell (Q4), so a whole cell can be typed without touching the mouse; Esc, the ✕ or a
-  # click away closes it. A blank title fails Cards.create_card/3's changeset: no card is
-  # created and the composer stays open showing the error.
+  # The create-then-place write (and its soft race handling) is StoryMap.create_card_in_cell/4,
+  # shared with the agent API (RE526). Both writes broadcast: the board's {:card_upserted, _}
+  # stream surgery puts the card in the intake column live, and refresh_story_map/1 puts it in
+  # the cell. On success the composer reopens empty in the same cell (Q4), so a whole cell can be
+  # typed without touching the mouse; Esc, the ✕ or a click away closes it. A blank title fails
+  # Cards.create_card/3's changeset: no card is created and the composer stays open showing the
+  # error.
   def handle_event("create_card_in_cell", %{"column" => column, "lane" => lane, "card" => card_params}, socket) do
     with {:ok, placement} <- StoryMapGrid.decode_placement(column, lane),
-         %Stage{} = stage <- Boards.intake_stage(socket.assigns.board),
-         {:ok, card} <- Cards.create_card(stage, card_params, current_actor(socket)) do
-      # A soft `_ =`: the ids came off the rendered grid, so the only way this fails is a race
-      # (the activity was deleted between render and submit). The card still exists in the
-      # intake column and simply shows up in the tray — never a crashed LiveView.
-      _ = StoryMap.assign_card(card, placement)
-
+         {:ok, _card} <-
+           StoryMap.create_card_in_cell(socket.assigns.board, card_params, placement, current_actor(socket)) do
       {:noreply,
        socket
        |> assign(:story_map_compose, {column, lane})
@@ -4353,15 +4349,18 @@ defmodule HamacaWeb.BoardLive do
   # payload: the payload counts TABS, the stack counts PEOPLE. A leaving tab clears that
   # person's cursor only when the fresh roster says they are actually gone — closing one of
   # three tabs must not blank a cursor the other two are still driving.
+  #
+  # RE526 — the roster also carries agent faces keyed `"ai:<api_key_id>"`. They have no user id
+  # and no cursor, so only keys that parse as a whole integer count as human leaves.
   def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff", payload: payload}, socket) do
     people = Presence.list_people(socket.assigns.board.id)
-    present = MapSet.new(people, & &1.user_id)
+    present = for %{actor: :human, user_id: user_id} <- people, into: MapSet.new(), do: user_id
 
     socket =
       payload
       |> Map.get(:leaves, %{})
       |> Map.keys()
-      |> Enum.map(&String.to_integer/1)
+      |> Enum.flat_map(&human_leave/1)
       |> Enum.reject(&MapSet.member?(present, &1))
       |> Enum.reduce(socket, &push_event(&2, "story_map_cursor_gone", %{user_id: &1}))
 
@@ -6263,6 +6262,15 @@ defmodule HamacaWeb.BoardLive do
     Presence.subscribe(board.id)
     StoryMap.subscribe_view(board.id)
     :ok
+  end
+
+  # RE526 — a presence leave key → `[user_id]` for a human tab, `[]` for anything else (an agent
+  # face's `"ai:<api_key_id>"`), which has no cursor to clear.
+  defp human_leave(key) do
+    case Integer.parse(key) do
+      {user_id, ""} -> [user_id]
+      _not_a_user -> []
+    end
   end
 
   defp open_story_map_draft(socket, draft) do

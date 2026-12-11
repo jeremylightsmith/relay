@@ -1402,6 +1402,22 @@ defmodule HamacaWeb.BoardLiveStoryMapTest do
       assert has_element?(view, compose)
     end
 
+    # RE526 — the refactored path (StoryMap.create_card_in_cell/4) still hands the changeset back,
+    # and the open composer shows it.
+    test "a blank title keeps the composer open showing the title error", %{conn: conn} = ctx do
+      {:ok, view, _html} = live(conn, ~p"/board/#{ctx.board.slug}/story-map")
+
+      before = length(Cards.list_cards(ctx.board))
+      compose = "#story-map-compose-s-#{ctx.organize.id}-r-#{ctx.mvp.id}"
+
+      view |> element("#story-map-add-s-#{ctx.organize.id}-r-#{ctx.mvp.id}") |> render_click()
+      view |> form(compose, card: %{title: "   "}) |> render_submit()
+
+      assert length(Cards.list_cards(ctx.board)) == before
+      assert has_element?(view, compose)
+      assert has_element?(view, "#{compose}-error", "can't be blank")
+    end
+
     test "cancel closes the composer and brings the ＋ back", %{conn: conn} = ctx do
       {:ok, view, _html} = live(conn, ~p"/board/#{ctx.board.slug}/story-map")
 
@@ -1825,6 +1841,46 @@ defmodule HamacaWeb.BoardLiveStoryMapTest do
 
       assert html =~ ~s(id="story-map-presence")
       assert html =~ other.name
+    end
+
+    test "RE526: a terminal working the map puts a violet Claude face in your stack",
+         %{conn: conn} = ctx do
+      {:ok, view, _html} = live(conn, ~p"/board/#{ctx.board.slug}/story-map")
+      refute has_element?(view, "#story-map-presence")
+
+      {:ok, %{api_key: key}} = Hamaca.ApiKeys.create_key(ctx.board, ctx.user)
+      :ok = Presence.touch_agent(ctx.board.id, key)
+      deliver_presence_diff(view, ctx.board)
+
+      assert has_element?(
+               view,
+               ~s(#story-map-presence [data-avatar='ai'][title="Claude · #{ctx.user.name}'s terminal"])
+             )
+    end
+
+    test "RE526: the Claude face leaves after the idle window without crashing the map",
+         %{conn: conn} = ctx do
+      {:ok, view, _html} = live(conn, ~p"/board/#{ctx.board.slug}/story-map")
+      :ok = Presence.subscribe(ctx.board.id)
+
+      {:ok, %{api_key: key}} = Hamaca.ApiKeys.create_key(ctx.board, ctx.user)
+      :ok = Presence.touch_agent(ctx.board.id, key, idle_ms: 50)
+      pid = Presence.whereis_agent(ctx.board.id, key.id)
+      ref = Process.monitor(pid)
+      deliver_presence_diff(view, ctx.board)
+      assert has_element?(view, "#story-map-presence [data-avatar='ai']")
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 1000
+      ai_key = "ai:#{key.id}"
+
+      assert_receive %Broadcast{event: "presence_diff", payload: %{leaves: %{^ai_key => _}}} = diff,
+                     1000
+
+      send(view.pid, diff)
+      render(view)
+
+      refute has_element?(view, "#story-map-presence")
+      refute_push_event(view, "story_map_cursor_gone", %{user_id: _})
     end
 
     test "the kanban board renders no stack and tracks nobody", %{conn: conn} = ctx do

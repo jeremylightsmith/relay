@@ -16,6 +16,8 @@ defmodule Schemas.Release do
 
   import Ecto.Changeset
 
+  @type t :: %__MODULE__{}
+
   schema "releases" do
     field :name, :string
     field :position, :integer
@@ -35,7 +37,7 @@ defmodule Schemas.Release do
   def changeset(release, attrs) do
     release
     |> cast(attrs, [:name, :position])
-    |> update_change(:name, &String.trim/1)
+    |> update_change(:name, &Schemas.StoryActivity.trim_name/1)
     |> validate_required([:name, :position])
     |> validate_length(:name, min: 1, max: Schemas.StoryActivity.max_name_length())
   end

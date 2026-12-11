@@ -44,7 +44,8 @@ defmodule HamacaWeb.StoryMapComponents do
 
   RE257 adds `presence_stack/1`, the artboard's `showPresence` avatar stack. It is the only
   part of this module that is not a pure function of the board's data — it renders
-  `Hamaca.Presence`'s live roster.
+  `Hamaca.Presence`'s live roster: the people viewing the map and, since RE526, a violet face
+  for each local Claude working it through `/api/story-map`.
   """
 
   use Phoenix.Component
@@ -83,6 +84,9 @@ defmodule HamacaWeb.StoryMapComponents do
   # the +N chip, an 8px tuck between them (Tailwind `-ml-2`).
   @presence_size 26
   @presence_faces 5
+  # RE526 — an agent face's tooltip is `"Claude · <name>'s terminal"`: it is a local Claude Code
+  # session (`./hamaca map`), not the board's own agent (`Hamaca.Brand.agent_name/0`).
+  @presence_agent_title_prefix "Claude · "
 
   @doc """
   The zoom levels, in the artboard's left-to-right order (line ~44-46). The single source of
@@ -510,9 +514,17 @@ defmodule HamacaWeb.StoryMapComponents do
   after the first tucked -8px under its neighbour, capped at five faces with a neutral `+N` chip
   beyond.
 
-  Renders **nothing when fewer than two people are present** — your own avatar alone is noise.
-  You come first, with a `title` reading `"<name> (you)"`; everyone else follows in
-  `Hamaca.Presence.list_people/1`'s roster order, which is the same for every viewer.
+  Renders **nothing when fewer than two faces are present** — your own avatar alone is noise.
+  You come first, with a `title` reading `"<name> (you)"`; the other humans follow in
+  `Hamaca.Presence.list_people/1`'s roster order, which is the same for every viewer, and then
+  the agent faces in roster order.
+
+  **Agent faces (RE526).** A local Claude working the map through `/api/story-map` (`./hamaca
+  map`) appears as `avatar/1`'s violet `actor={:ai}` circle titled `"Claude · <name>'s
+  terminal"`, after the humans, with the same border and tuck. It counts toward the two-face
+  minimum and the five-face cap like anyone else, and leaves after
+  `Hamaca.Presence.agent_idle_ms/0` of quiet. There is still no agent cursor, and runner/flow
+  agents never call `/api/story-map`, so they never appear here.
 
   Circles are drawn by `HamacaWeb.CoreComponents.avatar/1` — the app's one definition of a
   person's circle — so a person looks the same here as in the member stack and the card owner
@@ -532,8 +544,9 @@ defmodule HamacaWeb.StoryMapComponents do
   attr :current_user_id, :integer, required: true
 
   def presence_stack(assigns) do
-    {mine, others} = Enum.split_with(assigns.people, &(&1.user_id == assigns.current_user_id))
-    ordered = mine ++ others
+    {agents, humans} = Enum.split_with(assigns.people, &(&1.actor == :ai))
+    {mine, others} = Enum.split_with(humans, &(&1.user_id == assigns.current_user_id))
+    ordered = mine ++ others ++ agents
     shown = Enum.take(ordered, @presence_faces)
 
     assigns =
@@ -544,21 +557,34 @@ defmodule HamacaWeb.StoryMapComponents do
 
     ~H"""
     <div :if={length(@people) > 1} id="story-map-presence" style="display:flex;align-items:center;">
-      <CoreComponents.avatar
-        :for={{person, index} <- @faces}
-        src={person.avatar_url}
-        name={person.name}
-        email={person.email}
-        title={person.title}
-        size={@size}
-        tint={:identity}
-        class={presence_avatar_class(index)}
-      />
+      <%= for {face, index} <- @faces do %>
+        <CoreComponents.avatar
+          :if={face.actor == :ai}
+          actor={:ai}
+          size={@size}
+          title={face.title}
+          class={presence_avatar_class(index)}
+        />
+        <CoreComponents.avatar
+          :if={face.actor == :human}
+          src={face.avatar_url}
+          name={face.name}
+          email={face.email}
+          title={face.title}
+          size={@size}
+          tint={:identity}
+          class={presence_avatar_class(index)}
+        />
+      <% end %>
       <span :if={@overflow > 0} id="story-map-presence-overflow" style={presence_overflow_style()}>
         +{@overflow}
       </span>
     </div>
     """
+  end
+
+  defp presence_face(%{actor: :ai} = agent, _current_user_id) do
+    Map.put(agent, :title, @presence_agent_title_prefix <> agent.label)
   end
 
   defp presence_face(person, current_user_id) do
@@ -1184,6 +1210,14 @@ defmodule HamacaWeb.StoryMapComponents do
         >
           ✕
         </button>
+        <span
+          :for={msg <- Enum.map(@compose_form[:title].errors, &CoreComponents.translate_error/1)}
+          id={@compose_id <> "-error"}
+          role="alert"
+          style="font-size:10.5px;white-space:nowrap;color:var(--color-error);"
+        >
+          {msg}
+        </span>
       </.form>
       <button
         :if={not @composing and not @read_only and @zoom != :map}

@@ -5,6 +5,7 @@ defmodule HamacaWeb.Api.FallbackController do
   alias Hamaca.Boards
   alias Hamaca.Cards
   alias Hamaca.Flows
+  alias Hamaca.StoryMap
   alias HamacaWeb.Api.ErrorJSON
   alias HamacaWeb.ChangesetErrors
 
@@ -131,6 +132,19 @@ defmodule HamacaWeb.Api.FallbackController do
   # with the board's current state; a request that names the wrong kind of stage is a 422.
   def call(conn, {:error, {:not_empty, %{live: live}} = reason}),
     do: stage_refusal(conn, :conflict, "not_empty", reason, %{live: live})
+
+  # RE526 — a story-map activity, step or release still holds cards. NOT the stage `:not_empty`
+  # above: the sentence is `Hamaca.StoryMap.not_empty_message/2`'s, and `name`/`cards` ride along.
+  def call(conn, {:error, {:story_map_not_empty, %{name: name, cards: count}}}) do
+    conn
+    |> put_status(:conflict)
+    |> put_view(json: ErrorJSON)
+    |> render(:error,
+      code: "not_empty",
+      message: StoryMap.not_empty_message(name, count),
+      details: %{name: name, cards: count}
+    )
+  end
 
   # RE429 — a stage holding a flow can't become a non-work type.
   def call(conn, {:error, {:holds_flow, %{flow: key}} = reason}),

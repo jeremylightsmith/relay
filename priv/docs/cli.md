@@ -86,6 +86,21 @@ Hamaca AI. Every command takes `--json`, and `./hamaca <command> -h` lists its o
 | `./hamaca stage lane Code review on` | Turn a stage's Review or Done substage on or off |
 | `./hamaca stage rm Triage` | Remove a stage. Refused (409, nothing written) while it holds cards or a flow uses it |
 
+**Change the story map**
+
+Each activity, step and release has an id: `A12`, `S40`, `R7`. You can also use its exact name, as long as no other one shares it.
+
+| Command | What it does |
+| --- | --- |
+| `./hamaca map` | The story map: activities and their steps, releases, the cards in each cell, and how many cards aren't on the map |
+| `./hamaca map activity add "Onboard"` | Add an activity. `--before A12` or `--after A12` places it. `set A12 --name "…"` renames or moves one, `rm A12` removes it |
+| `./hamaca map step add "Invite a teammate" --activity A12` | Add a step to an activity. `set S40` takes `--name`, `--activity` and `--before`/`--after`, `rm S40` removes it |
+| `./hamaca map release add "MVP"` | Add a release. `set` and `rm` work like an activity's |
+| `./hamaca map card RLY-12 --step S40 --release R7` | Put a card in a cell. `--before RLY-9` or `--after RLY-9` places it beside a card already there, `--release none` takes it out of its release, and `--unmap` takes it off the map |
+| `./hamaca map card new "Fix login" --step S40` | Create a card straight into a cell |
+
+Removing an activity, step or release that still holds cards is refused, and nothing is changed. Move its cards first.
+
 ## Runs & flows
 
 | Command | What it does |

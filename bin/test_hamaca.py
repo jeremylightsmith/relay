@@ -14719,6 +14719,283 @@ class StageCommandsTest(unittest.TestCase):
         self.assertNotIn(cm.exception.code, (0, None))
 
 
+class MapCommandsTest(unittest.TestCase):
+    """RE526 — `hamaca map` and its activity|step|release add|set|rm and card verbs: ONE
+    GET /api/story-map resolves every A/S/R id or name client-side, then the write, then a
+    one-line confirmation. Every fixture object carries exactly the contract's keys."""
+
+    @staticmethod
+    def _step(id, name, activity_id, position=0):
+        return {"id": id, "name": name, "position": position, "activity_id": activity_id}
+
+    @staticmethod
+    def _card(ref, title, step_id, release_id, activity_id=12, position=0, stage="Backlog"):
+        return {"ref": ref, "title": title, "stage": stage, "status": "idle",
+                "activity_id": activity_id, "step_id": step_id, "release_id": release_id,
+                "position": position, "mapped": True}
+
+    def setUp(self):
+        self._api = relay.api
+        self.addCleanup(setattr, relay, "api", self._api)
+        self.sent = []
+        self.map = {
+            "activities": [
+                {"id": 12, "name": "Plan the work", "position": 0,
+                 "steps": [self._step(40, "Shape a story", 12, 0),
+                           self._step(41, "Capture ideas", 12, 1)]},
+                {"id": 13, "name": "Review & ship", "position": 1,
+                 "steps": [self._step(50, "Approve", 13, 0)]},
+                {"id": 14, "name": "Onboard", "position": 2,
+                 "steps": [self._step(60, "Approve", 14, 0)]},
+            ],
+            "releases": [{"id": 7, "name": "MVP", "position": 0},
+                         {"id": 8, "name": "Fast follow", "position": 1}],
+            "cards": [self._card("RE477", "Spec templates", 40, 8, position=0),
+                      self._card("RE478", "Plan templates", 40, 8, position=1, stage="Spec"),
+                      self._card("RE401", "Idea inbox", 41, 7)],
+            "unmapped_count": 3,
+        }
+        keys = CONTRACT["story_map"]
+        self.assertEqual(set(self.map), set(keys["map_keys"]))
+        for a in self.map["activities"]:
+            self.assertEqual(set(a), set(keys["activity_keys"]))
+            for s in a["steps"]:
+                self.assertEqual(set(s), set(keys["step_keys"]))
+        for r in self.map["releases"]:
+            self.assertEqual(set(r), set(keys["release_keys"]))
+        for c in self.map["cards"]:
+            self.assertEqual(set(c), set(keys["card_keys"]))
+        self.conflict = None
+
+        def fake(method, path, body=None, **k):
+            self.sent.append((method, path, body))
+            if method == "GET" and path == "/api/story-map":
+                return {"data": copy.deepcopy(self.map)}
+            if method == "DELETE" and self.conflict is not None:
+                if not k.get("soft_conflict"):
+                    raise relay.Died("API 409: refused")
+                return copy.deepcopy(self.conflict)
+            return {"data": self._respond(method, path, body or {})}
+
+        relay.api = fake
+
+    def _respond(self, method, path, body):
+        """What the server echoes for a write: a contract-shaped object built from the body."""
+        parts = path.strip("/").split("/")
+        if parts[-1] == "story-map" or parts[-1] == "cards":
+            ref = parts[2] if parts[1] == "cards" else "RE531"
+            card = self._card(ref, body.get("title", "A card"), body.get("step_id"),
+                              body.get("release_id"))
+            if method == "DELETE":
+                card.update(activity_id=None, step_id=None, release_id=None, mapped=False)
+            return card
+        kind = parts[2]
+        id = int(parts[3]) if len(parts) > 3 else 99
+        existing = {"activities": self.map["activities"], "releases": self.map["releases"],
+                    "steps": [s for a in self.map["activities"] for s in a["steps"]]}[kind]
+        name = body.get("name") or next((x["name"] for x in existing if x["id"] == id), "?")
+        if kind == "activities":
+            return {"id": id, "name": name, "position": 0, "steps": []}
+        if kind == "steps":
+            return self._step(id, name, body.get("activity_id", 12))
+        return {"id": id, "name": name, "position": 0}
+
+    def _run(self, argv):
+        args = relay.build_parser().parse_args(argv)
+        return capture(args.func, args)
+
+    def _refused(self, argv):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            self._run(argv)
+        self.assertNotIn(cm.exception.code, (0, None))
+        return err.getvalue()
+
+    def _writes(self):
+        return [s for s in self.sent if s[0] != "GET"]
+
+    # Scenario 1
+    def test_bare_map_prints_structure_releases_cells_and_the_unmapped_count(self):
+        out = self._run(["map"])
+        lines = out.splitlines()
+        self.assertIn("A12  Plan the work", lines)
+        self.assertIn("  S40  Shape a story", lines)
+        self.assertIn("R8  Fast follow", lines)
+        cell = lines.index("Shape a story · Fast follow")
+        self.assertEqual(lines[cell + 1:cell + 3], ["  RE477 · Spec templates · Backlog",
+                                                    "  RE478 · Plan templates · Spec"])
+        self.assertIn("Capture ideas · MVP", lines)
+        self.assertEqual(lines[-1], "3 unmapped")
+        self.assertEqual(self.sent, [("GET", "/api/story-map", None)])
+
+    def test_bare_map_labels_a_stepless_and_a_releaseless_card(self):
+        self.map["cards"] = [self._card("RE9", "Loose", None, None)]
+        lines = self._run(["map"]).splitlines()
+        self.assertIn("(no step) · (No release)", lines)
+
+    # Scenario 2
+    def test_map_json_prints_the_data_payload(self):
+        self.assertEqual(json.loads(self._run(["map", "--json"])), self.map)
+
+    # Scenario 3
+    def test_activity_add_posts_the_name_and_confirms_with_the_id(self):
+        out = self._run(["map", "activity", "add", "Onboard"])
+        self.assertEqual(self._writes(), [("POST", "/api/story-map/activities",
+                                           {"name": "Onboard"})])
+        self.assertEqual(out, "✓ A99 Onboard\n")
+
+    def test_activity_add_resolves_a_case_insensitive_anchor_name(self):
+        self._run(["map", "activity", "add", "X", "--before", "plan the work"])
+        self.assertEqual(self._writes(), [("POST", "/api/story-map/activities",
+                                           {"name": "X", "before": 12})])
+        self.assertEqual(len([s for s in self.sent if s[0] == "GET"]), 1)
+
+    # Scenario 4
+    def test_step_add_resolves_the_activity_by_name(self):
+        out = self._run(["map", "step", "add", "Invite a teammate", "--activity", "Onboard"])
+        self.assertEqual(self._writes(), [("POST", "/api/story-map/steps",
+                                           {"activity_id": 14, "name": "Invite a teammate"})])
+        self.assertEqual(out, "✓ S99 Invite a teammate\n")
+
+    def test_step_add_with_an_unknown_activity_lists_the_choices_and_writes_nothing(self):
+        err = self._refused(["map", "step", "add", "X", "--activity", "A999999"])
+        self.assertIn('no activity "A999999". activities: A12 Plan the work, '
+                      "A13 Review & ship, A14 Onboard", err)
+        self.assertEqual(self._writes(), [])
+
+    def test_step_add_anchor_is_resolved_within_the_target_activity(self):
+        err = self._refused(["map", "step", "add", "X", "--activity", "A12", "--after", "S50"])
+        self.assertIn('no step "S50". steps: S40 Shape a story, S41 Capture ideas', err)
+        self.assertEqual(self._writes(), [])
+
+    # Scenario 5
+    def test_step_set_renames(self):
+        self._run(["map", "step", "set", "S40", "--name", "Shape"])
+        self.assertEqual(self._writes(), [("PATCH", "/api/story-map/steps/40", {"name": "Shape"})])
+
+    def test_step_set_moves_to_another_activity_before_a_sibling(self):
+        self._run(["map", "step", "set", "s40", "--activity", "A13", "--before", "S50"])
+        self.assertEqual(self._writes(), [("PATCH", "/api/story-map/steps/40",
+                                           {"activity_id": 13, "before": 50})])
+
+    def test_step_set_with_nothing_to_change_refuses_before_any_request(self):
+        err = self._refused(["map", "step", "set", "S40"])
+        self.assertIn("map step set: nothing to change — pass at least one option", err)
+        self.assertEqual(self.sent, [])
+
+    # Scenario 6
+    def test_an_ambiguous_step_name_is_refused_with_the_ids(self):
+        err = self._refused(["map", "step", "set", "Approve", "--name", "X"])
+        self.assertIn('step name "Approve" is ambiguous — S50, S60; pass the id', err)
+        self.assertEqual(self._writes(), [])
+
+    # Scenario 7
+    def test_release_add_after_an_anchor(self):
+        self._run(["map", "release", "add", "Someday", "--after", "R8"])
+        self.assertEqual(self._writes(), [("POST", "/api/story-map/releases",
+                                           {"name": "Someday", "after": 8})])
+
+    def test_activity_set_reorders_before_another(self):
+        out = self._run(["map", "activity", "set", "A13", "--before", "A12"])
+        self.assertEqual(self._writes(), [("PATCH", "/api/story-map/activities/13",
+                                           {"before": 12})])
+        self.assertEqual(out, "✓ A13 Review & ship\n")
+
+    def test_both_anchors_on_a_structure_verb_are_refused_before_any_request(self):
+        err = self._refused(["map", "activity", "set", "A13", "--before", "A12", "--after", "A14"])
+        self.assertIn("--before and --after are exclusive", err)
+        self.assertEqual(self.sent, [])
+
+    # Scenario 8
+    def test_rm_refused_as_not_empty_prints_the_servers_sentence(self):
+        self.conflict = {"error": {"code": "not_empty",
+                                   "message": "\"MVP\" still holds 2 cards — move them first",
+                                   "name": "MVP", "cards": 2}}
+        err = self._refused(["map", "release", "rm", "R7"])
+        self.assertIn('refused: "MVP" still holds 2 cards — move them first', err)
+
+    def test_rm_by_name_deletes_and_confirms(self):
+        out = self._run(["map", "release", "rm", "Fast follow"])
+        self.assertEqual(self._writes(), [("DELETE", "/api/story-map/releases/8", None)])
+        self.assertEqual(out, "✓ removed R8 Fast follow\n")
+
+    # Scenario 9
+    def test_card_place_puts_the_cell_and_anchor(self):
+        out = self._run(["map", "card", "RE999", "--step", "S40", "--release", "R8",
+                         "--after", "RE477"])
+        self.assertEqual(self._writes(), [("PUT", "/api/cards/RE999/story-map",
+                                           {"step_id": 40, "release_id": 8, "after": "RE477"})])
+        self.assertEqual(out, "✓ RE999 → Shape a story · Fast follow\n")
+
+    # Scenario 10
+    def test_card_place_without_release_keeps_it(self):
+        self._run(["map", "card", "RE999", "--step", "S40"])
+        self.assertEqual(self._writes(), [("PUT", "/api/cards/RE999/story-map", {"step_id": 40})])
+
+    def test_card_place_with_release_none_clears_it(self):
+        out = self._run(["map", "card", "RE999", "--step", "S40", "--release", "none"])
+        self.assertEqual(self._writes(), [("PUT", "/api/cards/RE999/story-map",
+                                           {"step_id": 40, "release_id": None})])
+        self.assertTrue(out.rstrip("\n").endswith("· (No release)"), out)
+
+    # Scenario 11
+    def test_card_place_with_both_anchors_refuses_before_any_request(self):
+        err = self._refused(["map", "card", "RE999", "--step", "S40", "--before", "RE477",
+                             "--after", "RE478"])
+        self.assertIn("--before and --after are exclusive", err)
+        self.assertEqual(self.sent, [])
+
+    def test_card_place_anchor_outside_the_target_cell_is_refused(self):
+        err = self._refused(["map", "card", "RE999", "--step", "S40", "--release", "R8",
+                             "--after", "RE401"])
+        self.assertIn("RE401 is not in Shape a story · Fast follow", err)
+        self.assertEqual(self._writes(), [])
+
+    # Scenario 12
+    def test_card_unmap_deletes_and_confirms_the_tray(self):
+        out = self._run(["map", "card", "RE477", "--unmap"])
+        self.assertEqual(self._writes(), [("DELETE", "/api/cards/RE477/story-map", None)])
+        self.assertEqual(out, "✓ RE477 → tray\n")
+
+    def test_card_with_neither_step_nor_unmap_refuses(self):
+        err = self._refused(["map", "card", "RE477"])
+        self.assertIn("pass --step S to place it in a cell, or --unmap", err)
+        self.assertEqual(self.sent, [])
+
+    # Scenario 13
+    def test_card_new_creates_into_the_cell(self):
+        out = self._run(["map", "card", "new", "Story templates — save from a card",
+                         "--step", "S40", "--release", "R8", "--after", "RE477"])
+        self.assertEqual(self._writes(), [("POST", "/api/story-map/cards", {
+            "title": "Story templates — save from a card", "step_id": 40, "release_id": 8,
+            "after": "RE477"})])
+        self.assertEqual(out, "✓ created RE531 → Shape a story · Fast follow\n")
+
+    def test_card_new_reads_the_description_from_a_file(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False,
+                                         encoding="utf-8") as f:
+            f.write("Save a card as a template.\n")
+        self.addCleanup(os.unlink, f.name)
+        self._run(["map", "card", "new", "T", "--step", "S40", "--description", f"@{f.name}"])
+        self.assertEqual(self._writes(), [("POST", "/api/story-map/cards", {
+            "title": "T", "step_id": 40, "description": "Save a card as a template.\n"})])
+
+    def test_card_new_without_a_title_refuses(self):
+        err = self._refused(["map", "card", "new", "--step", "S40"])
+        self.assertIn("map card new needs a title", err)
+        self.assertEqual(self.sent, [])
+
+    # Scenario 14
+    def test_plain_help_lists_map_under_cards(self):
+        self.addCleanup(setattr, relay, "RichHelpFormatter", relay.RichHelpFormatter)
+        relay.RichHelpFormatter = None
+        with unittest.mock.patch.dict(os.environ, {"COLUMNS": "200"}):
+            out = relay.build_parser().format_help()
+        cards = out[out.index("\nCards:\n"):out.index("\nRuns & flows:\n")]
+        self.assertRegex(cards, r"(?m)^  map\s+show or edit the board's story map \(activities, "
+                                r"steps, releases, card placement\)$")
+
+
 class TaskCommandsTest(unittest.TestCase):
     """RE355 — relay tasks add|list, relay task show|update|rm: the request each verb sends and
     what it prints. Every fake response is taken from the contract fixture's `tasks` section,

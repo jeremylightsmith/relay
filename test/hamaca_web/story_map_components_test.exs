@@ -50,8 +50,10 @@ defmodule HamacaWeb.StoryMapComponentsTest do
   end
 
   defp presence_person(id, name, email, avatar_url \\ nil) do
-    %{user_id: id, name: name, email: email, avatar_url: avatar_url}
+    %{actor: :human, user_id: id, name: name, email: email, avatar_url: avatar_url}
   end
+
+  defp presence_ai(id \\ 7, label \\ "Dana Kim's terminal"), do: %{actor: :ai, key: "ai:#{id}", label: label}
 
   defp presence_dana, do: presence_person(1, "Dana Kim", "dana@acme.co")
   defp presence_mara, do: presence_person(2, "Mara Lopez", "mara@acme.co")
@@ -1250,6 +1252,51 @@ defmodule HamacaWeb.StoryMapComponentsTest do
       # the board's existing overflow-chip colours, at the stack's 26px
       assert html =~ "width:26px;height:26px;border-radius:50%;background:var(--color-base-300)"
       assert html =~ "border:2px solid var(--color-base-100);margin-left:-8px;"
+    end
+
+    test "RE526: an AI face renders violet, 26px, tucked, after you" do
+      html = presence_html([presence_dana(), presence_ai()])
+
+      assert html =~ ~s(id="story-map-presence")
+      faces = html |> LazyHTML.from_fragment() |> LazyHTML.query("#story-map-presence > [data-avatar]")
+      assert Enum.count(faces) == 2
+
+      [dana, ai] = Enum.to_list(faces)
+      assert LazyHTML.attribute(dana, "title") == ["Dana Kim (you)"]
+      assert LazyHTML.attribute(ai, "data-avatar") == ["ai"]
+      assert LazyHTML.attribute(ai, "title") == ["Claude · Dana Kim's terminal"]
+      [style] = LazyHTML.attribute(ai, "style")
+      assert style =~ "width:26px;height:26px"
+      assert style =~ "background:var(--color-secondary)"
+      assert LazyHTML.attribute(ai, "class") == ["border-2 border-base-100 -ml-2"]
+    end
+
+    test "RE526: you first, then the other humans, then AI faces, whatever the roster order" do
+      html = presence_html([presence_ai(), presence_mara(), presence_dana()], 1)
+
+      titles =
+        html
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#story-map-presence > [data-avatar]")
+        |> LazyHTML.attribute("title")
+
+      assert titles == ["Dana Kim (you)", "Mara Lopez", "Claude · Dana Kim's terminal"]
+    end
+
+    test "RE526: you alone still render nothing" do
+      refute presence_html([presence_dana()]) =~ "story-map-presence"
+    end
+
+    test "RE526: an AI face counts toward the five-face cap" do
+      people = for(i <- 1..5, do: presence_person(i, "Person #{i}", "p#{i}@acme.co")) ++ [presence_ai()]
+
+      html = presence_html(people)
+
+      assert html |> LazyHTML.from_fragment() |> LazyHTML.query("#story-map-presence > [data-avatar]") |> Enum.count() ==
+               5
+
+      assert html =~ ~s(id="story-map-presence-overflow")
+      assert html =~ "+1"
     end
 
     test "exactly five people show five faces and no chip" do

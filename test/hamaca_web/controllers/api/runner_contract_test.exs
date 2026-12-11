@@ -314,6 +314,37 @@ defmodule HamacaWeb.Api.RunnerContractTest do
     # set is recorded from the real route, never typed.
     [stage_object | _] = exclusive.conn |> get(~p"/api/stages") |> json_response(200) |> Map.fetch!("data")
 
+    # RE526 — `./hamaca map` reads activities, steps, releases and cards off `/api/story-map*`.
+    # The structure and the mapped card are made through the real routes, and every key set is
+    # recorded from their responses, never typed.
+    story_activity =
+      exclusive.conn
+      |> post(~p"/api/story-map/activities", Jason.encode!(%{"name" => "Contract activity"}))
+      |> json_response(201)
+      |> Map.fetch!("data")
+
+    story_step =
+      exclusive.conn
+      |> post(
+        ~p"/api/story-map/steps",
+        Jason.encode!(%{"activity_id" => story_activity["id"], "name" => "Contract step"})
+      )
+      |> json_response(201)
+      |> Map.fetch!("data")
+
+    story_card =
+      exclusive.conn
+      |> post(~p"/api/story-map/cards", Jason.encode!(%{"title" => "Contract story", "step_id" => story_step["id"]}))
+      |> json_response(201)
+      |> Map.fetch!("data")
+
+    story_map = exclusive.conn |> get(~p"/api/story-map") |> json_response(200) |> Map.fetch!("data")
+    [map_activity] = story_map["activities"]
+    [map_step] = map_activity["steps"]
+    [map_release | _] = story_map["releases"]
+    [map_card] = story_map["cards"]
+    assert map_card["ref"] == story_card["ref"]
+
     # RE433 — `./relay` fetches the harness definitions it expands off this route, at start and
     # whenever the heartbeat's `harnesses_digest` moves. Key sets recorded from the real route.
     harnesses_response = shared.conn |> get(~p"/api/harnesses") |> json_response(200)
@@ -446,6 +477,13 @@ defmodule HamacaWeb.Api.RunnerContractTest do
         "shape_fix_actions" => stringify(Shape.fix_actions())
       },
       "stages" => %{"stage_keys" => stage_object |> Map.keys() |> Enum.sort()},
+      "story_map" => %{
+        "map_keys" => story_map |> Map.keys() |> Enum.sort(),
+        "activity_keys" => map_activity |> Map.keys() |> Enum.sort(),
+        "step_keys" => map_step |> Map.keys() |> Enum.sort(),
+        "release_keys" => map_release |> Map.keys() |> Enum.sort(),
+        "card_keys" => map_card |> Map.keys() |> Enum.sort()
+      },
       "flows" => %{
         "trigger_keys" => flow_doc["trigger"] |> Map.keys() |> Enum.sort(),
         "derived_keys" => flow_doc["derived"] |> Map.keys() |> Enum.sort(),
@@ -591,6 +629,15 @@ defmodule HamacaWeb.Api.RunnerContractTest do
 
     assert document["vocabulary"]["shape_fix_actions"] == ["enable_lane", "insert_queue_stage", "add_stage_after"]
     assert "problem" in document["stages"]["stage_keys"]
+
+    # RE526 scenario 16 — the story-map wire `./hamaca map` builds against.
+    assert document["story_map"]["card_keys"] ==
+             ["activity_id", "mapped", "position", "ref", "release_id", "stage", "status", "step_id", "title"]
+
+    assert document["story_map"]["activity_keys"] == ["id", "name", "position", "steps"]
+    assert document["story_map"]["step_keys"] == ["activity_id", "id", "name", "position"]
+    assert document["story_map"]["release_keys"] == ["id", "name", "position"]
+    assert document["story_map"]["map_keys"] == ["activities", "cards", "releases", "unmapped_count"]
 
     # RE433 — every node claim carries the harness it resolved to; a shell node carries none.
     for {case_name, claim} <- document["claim"] do
