@@ -283,6 +283,20 @@ class ShipToMainTest(ScriptCase):
         self.assertIn(TRAILER, body)
         self.assertEqual(git(self.origin, "rev-parse", "main^{tree}"), self.branch_tree)
 
+    def test_an_empty_commit_ships_so_main_gets_a_new_push(self):
+        """A "retrigger CI" commit changes no file but is still something to ship."""
+        old_main = self.remote_main()
+        git(self.work, "checkout", "-q", "-b", "card")
+        git(self.work, "commit", "-q", "--allow-empty", "-m", "retrigger CI")
+        result = self.run_in_work(SHIP, "RE408")
+
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(git(self.origin, "rev-parse", "main^"), old_main)
+        self.assertEqual(
+            git(self.origin, "log", "main", "-1", "--format=%s"), f"RE408 {TITLE}"
+        )
+        self.assertIn("* retrigger CI", git(self.origin, "log", "main", "-1", "--format=%b"))
+
     def test_comments_the_short_sha_on_the_card(self):
         self.branch_two_ahead()
         result = self.run_in_work(SHIP, "RE408")

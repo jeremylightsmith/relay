@@ -20,6 +20,9 @@
 # the resync rebase a re-run's body lists only `* <REF> <title>` rather than the original
 # subjects — the shipped tree is the same, only the body's history summary is coarser.
 #
+# A range that changes no file still ships, as an empty commit: that is how a "retrigger CI"
+# commit gets main a new push when GitHub dropped the last one.
+#
 # Why it never forces and never re-reads the remote: the flow's `resync` node already brought
 # origin/<target> up to date. If it moved since then, the plain push MUST be rejected so the
 # flow's `merge -> resync` edge rebases; refreshing and resetting here would silently squash
@@ -60,7 +63,7 @@ trap 'rm -f "$msg"' EXIT
 } >"$msg"
 
 git reset -q --soft "$base"
-git commit -q --cleanup=whitespace -F "$msg"
+git commit -q --allow-empty --cleanup=whitespace -F "$msg"
 
 say "pushing $(git rev-parse --short HEAD) to $TARGET"
 git push origin "HEAD:$TARGET"
