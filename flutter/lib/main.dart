@@ -68,8 +68,13 @@ class _RelayAppState extends ConsumerState<RelayApp> {
     // Keyed on the signedOut→signedIn edge rather than done in _wirePush: that
     // runs before auth resolves (see initState), so registering there would race
     // the Keychain read and POST with no session cookie.
+    //
+    // RE532: an offline-restored session (signed in, unverified) has no live
+    // session to register against yet; its edge is the reverify that makes it
+    // live.
+    bool live(AuthState? s) => s != null && s.signedIn && !s.offline;
     ref.listen(authProvider, (previous, next) {
-      if (next.signedIn && !(previous?.signedIn ?? false)) {
+      if (live(next) && !live(previous)) {
         ref.read(pushServiceProvider).registerIfAuthorized();
       }
     });

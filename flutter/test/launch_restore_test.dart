@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -49,12 +51,14 @@ Map<String, dynamic> _cardBody({
   bool archived = false,
   int stageId = 20,
   String status = 'in_review',
+  List<Map<String, dynamic>>? column,
 }) => {
   'data': {
     'ref': 'RE440',
     'archived': archived,
     'stage_id': stageId,
     'status': status,
+    'column': ?column,
   },
 };
 
@@ -232,6 +236,54 @@ void main() {
     expect(launch.location.toString(), '/board?stage=20');
   });
 
+  testWidgets('4 · a live card reopens with its stage column as the ‹ › '
+      'context (RE532)', (tester) async {
+    final launch = await _pumpLaunch(
+      tester,
+      place: _specCard,
+      adapter: StubAdapter(
+        body: _cardBody(
+          column: [
+            {'ref': 'RE439', 'kind': null},
+            {'ref': 'RE440', 'kind': 'in_review'},
+            {'ref': 'RE441', 'kind': 'in_review'},
+          ],
+        ),
+      ),
+    );
+
+    launch.auth.resolve(_signedIn);
+    await tester.pumpAndSettle();
+
+    final card = tester.widget<CardScreen>(find.byType(CardScreen));
+    expect(card.cardRef, 'RE440');
+    expect(card.kind, 'in_review');
+    expect(card.backLabel, 'Board');
+    final nav = card.navContext;
+    expect(nav, isNotNull);
+    expect(nav!.items.map((i) => i.ref), ['RE439', 'RE440', 'RE441']);
+    expect(nav.items.map((i) => i.kind), [null, 'in_review', 'in_review']);
+    expect(nav.index, 1);
+    expect(nav.items.map((i) => i.boardSlug), everyElement('relay'));
+  });
+
+  testWidgets('4 · a live card from an older server (no column) still opens, '
+      'with no ‹ › context', (tester) async {
+    final launch = await _pumpLaunch(
+      tester,
+      place: _specCard,
+      adapter: StubAdapter(body: _cardBody()),
+    );
+
+    launch.auth.resolve(_signedIn);
+    await tester.pumpAndSettle();
+
+    final card = tester.widget<CardScreen>(find.byType(CardScreen));
+    expect(card.cardRef, 'RE440');
+    expect(card.kind, 'in_review');
+    expect(card.navContext, isNull);
+  });
+
   testWidgets('5 · a card that moved reopens silently, and ‹ Board goes to its '
       'current stage', (tester) async {
     final launch = await _pumpLaunch(
@@ -319,6 +371,7 @@ void main() {
     final card = tester.widget<CardScreen>(find.byType(CardScreen));
     expect(card.cardRef, 'RE440');
     expect(card.kind, isNull);
+    expect(card.navContext, isNull);
     expect(find.byType(SnackBar), findsNothing);
 
     CardScreen.navBack(launch.container.read(routerProvider));
@@ -341,6 +394,27 @@ void main() {
     expect(card.cardRef, 'RE440');
     expect(card.kind, isNull);
     expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('8 · a session the launch could not verify (server unreachable) '
+      'still reopens the remembered card, never Welcome (RE532)', (
+    tester,
+  ) async {
+    final launch = await _pumpLaunch(
+      tester,
+      place: _specCard,
+      adapter: StubAdapter(failure: const SocketException('offline')),
+    );
+
+    launch.auth.resolve(
+      const AuthState(status: AuthStatus.signedIn, offline: true),
+    );
+    await tester.pumpAndSettle();
+
+    expect(launch.location.path, isNot(startsWith('/welcome')));
+    final card = tester.widget<CardScreen>(find.byType(CardScreen));
+    expect(card.cardRef, 'RE440');
+    expect(card.kind, isNull);
   });
 
   testWidgets('9 · a cold push tap beats the remembered card', (tester) async {

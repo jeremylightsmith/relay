@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../api/plan_paused.dart';
+import '../../app/messenger.dart';
 import '../../app/theme.dart';
 import '../voice/dictation_text_controller.dart';
 import '../voice/mic_button.dart';
@@ -76,6 +77,9 @@ class _RejectNoteScreenState extends ConsumerState<RejectNoteScreen> {
   /// sitting on, or no-oping with no signal.
   Future<void> _send() async {
     final router = GoRouter.of(context);
+    // Read before the await: this State can be disposed by the time it lands,
+    // and a BackToOrigin toasts through the app-wide messenger.
+    final messenger = ref.read(scaffoldMessengerKeyProvider);
     final dest = await ref
         .read(reviewQueueProvider.notifier)
         .rejectCurrent(
@@ -86,12 +90,13 @@ class _RejectNoteScreenState extends ConsumerState<RejectNoteScreen> {
     if (!mounted || dest == null) return;
 
     // Drop the reject screen first, so the next card replaces the card we just
-    // sent back rather than stacking on top of it. A cold deep link (or a
-    // stashed sign-in resuming straight here) can leave nothing to pop — in
-    // that case there is no card underneath to reveal, so just replace this
-    // screen outright.
+    // sent back rather than stacking on top of it — or, with nothing left to
+    // review, so BackToOrigin's pop leaves the card for the origin list. A cold
+    // deep link (or a stashed sign-in resuming straight here) can leave nothing
+    // to pop — then there is no card underneath, and the destination applies to
+    // this screen outright.
     if (router.canPop()) router.pop();
-    navigateQueue(router, dest);
+    navigateQueue(router, dest, messenger: messenger);
   }
 
   @override

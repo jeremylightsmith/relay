@@ -67,6 +67,34 @@ void main() {
     },
   );
 
+  test(
+    'with no token, obtainToken runs first and its token is sent (RE532)',
+    () async {
+      final adapter = FakeAdapter((_) async => jsonBody({'data': []}));
+      String? token;
+      var obtained = 0;
+      final dio = Dio(BaseOptions(baseUrl: 'http://localhost:4003'));
+      final client = ApiClient(
+        tokenReader: () => token,
+        obtainToken: () async {
+          obtained++;
+          token = 'relayu_fresh';
+        },
+        dio: dio,
+      );
+      client.dio.httpClientAdapter = adapter;
+
+      await client.getJson('/api/all/feed');
+      await client.getJson('/api/all/feed');
+
+      expect(obtained, 1, reason: 'a held token is never re-obtained');
+      expect(
+        adapter.requests.map((r) => r.headers['Authorization']),
+        everyElement('Bearer relayu_fresh'),
+      );
+    },
+  );
+
   test('omits the Authorization header when the token is null', () async {
     final adapter = FakeAdapter(
       (_) async => jsonBody({

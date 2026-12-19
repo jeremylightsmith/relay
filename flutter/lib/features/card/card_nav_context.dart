@@ -26,6 +26,50 @@ class CardNavContext {
   final List<CardNavItem> items;
   final int index;
 
+  /// The card on screen — `items[index]`, or null for an out-of-range index.
+  CardNavItem? get current =>
+      index >= 0 && index < items.length ? items[index] : null;
+
+  /// The kinds a review walk started from a board column lands on (RE532).
+  static const Set<String> reviewWalkKinds = {'in_review'};
+
+  /// The kinds a review walk started from the Needs-you inbox lands on: the
+  /// inbox lists both, and both need the human (RE532).
+  static const Set<String> needsYouWalkKinds = {'in_review', 'needs_input'};
+
+  /// The walk's eligible kinds for its origin — **the only Dart definition**.
+  static Set<String> walkKinds({required bool needsYouOrigin}) =>
+      needsYouOrigin ? needsYouWalkKinds : reviewWalkKinds;
+
+  /// Where the review walk goes after [decidedRef] was decided (RE532): the
+  /// decided card leaves the list, then the scan runs from just below it to the
+  /// end and wraps to the top (from the top when [decidedRef] is absent),
+  /// stopping at the first card whose kind is in [walkKinds]. The result is a new
+  /// context on the shrunken list, so ‹ › step through what is left; null when
+  /// nothing qualifies. Mirrors the server's `Cards.next_awaiting_review/4`.
+  /// Never mutates this context.
+  CardNavContext? afterDecision(
+    String decidedRef, {
+    required bool needsYouOrigin,
+  }) {
+    final decided = items.indexWhere((it) => it.ref == decidedRef);
+    final rest = [
+      for (var i = 0; i < items.length; i++)
+        if (i != decided) items[i],
+    ];
+    // In the shrunken list, the card just below the decided one sits at the
+    // decided card's old position.
+    final start = decided < 0 ? 0 : decided;
+    final eligible = walkKinds(needsYouOrigin: needsYouOrigin);
+    for (var step = 0; step < rest.length; step++) {
+      final i = (start + step) % rest.length;
+      if (eligible.contains(rest[i].kind)) {
+        return CardNavContext(items: List.unmodifiable(rest), index: i);
+      }
+    }
+    return null;
+  }
+
   /// The card before the current one, or null at the start of the list (no wrap).
   CardNavItem? get prev => index > 0 ? items[index - 1] : null;
 

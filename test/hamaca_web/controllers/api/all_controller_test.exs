@@ -42,6 +42,33 @@ defmodule HamacaWeb.Api.AllControllerTest do
       refute Map.has_key?(body, "spec")
       refute Map.has_key?(body, "plan")
       refute Map.has_key?(body, "acceptance_criteria")
+
+      # RE532 — the card's stage column rides along, the card's own ref among it.
+      assert is_list(body["column"])
+      assert Cards.ref(board, card) in Enum.map(body["column"], & &1["ref"])
+    end
+
+    test "carries the card's stage column in stage_column order with card-tap kinds (RE532)",
+         %{conn: conn, user: user} do
+      board = member_board(user, "AAA", unique_slug("alpha"))
+      stage = work_stage(board)
+      # A Done stage after it, so the work stage isn't the terminal (done-time ordered) column.
+      insert(:stage, board: board, name: "Done", category: :complete, type: :done, position: 2)
+      a = insert(:card, stage: stage, position: 1, ref_number: 1, status: :in_review)
+      b = insert(:card, stage: stage, position: 2, ref_number: 2, status: :working)
+      c = insert(:card, stage: stage, position: 3, ref_number: 3, status: :in_review)
+
+      body =
+        conn
+        |> get(~p"/api/all/cards/#{Cards.ref(board, b)}")
+        |> json_response(200)
+        |> Map.fetch!("data")
+
+      assert body["column"] == [
+               %{"ref" => Cards.ref(board, a), "kind" => "in_review"},
+               %{"ref" => Cards.ref(board, b), "kind" => nil},
+               %{"ref" => Cards.ref(board, c), "kind" => "in_review"}
+             ]
     end
 
     test "a card without a PR serves pr_url: null — the no-chip case", %{conn: conn, user: user} do

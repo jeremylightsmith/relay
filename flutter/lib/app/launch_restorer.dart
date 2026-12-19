@@ -10,6 +10,7 @@ import '../api/api_client.dart';
 import '../features/board/board_screen.dart';
 import '../features/board/last_place.dart';
 import '../features/boards/current_board.dart';
+import '../features/card/card_nav_context.dart';
 import 'messenger.dart';
 import 'router.dart';
 import 'tabs.dart';
@@ -104,12 +105,12 @@ class LaunchRestorer {
     if (slug == null) return router.go(boardLocation(place.stageId));
 
     switch (check) {
-      case _Live(:final stageId, :final status):
+      case _Live(:final stageId, :final status, :final column):
         await _goThenPush(router, boardLocation(stageId), {
           'ref': ref,
           'board': slug,
           'kind': status,
-        });
+        }, navContext: column);
       case _Archived(:final stageId):
         router.go(boardLocation(stageId));
         _cardToast('$ref was archived');
@@ -153,7 +154,15 @@ class LaunchRestorer {
       if (archived is! bool || stageId is! int) return const _Unverified();
       if (archived) return _Archived(stageId);
       final status = data['status'];
-      return _Live(stageId, status is String ? status : null);
+      // RE532: the card's stage column, for its ‹ › (and so its review walk) —
+      // the same `[{ref, kind}]` shape a board card tap carries. An older
+      // server sends none: the card opens with ‹ › inert.
+      final column = BoardScreen.navContextForTap({
+        'ref': ref,
+        'board': slug,
+        'cards': data['column'],
+      });
+      return _Live(stageId, status is String ? status : null, column);
     } on ApiException catch (e) {
       return e.statusCode == 404 ? const _Deleted() : const _Unverified();
     } on TimeoutException {
@@ -161,14 +170,16 @@ class LaunchRestorer {
     }
   }
 
-  /// `go` to the board, then push the card on top of it. The push has to wait
-  /// for the `go` to land: GoRouter pushes onto the delegate's *current*
+  /// `go` to the board, then push the card on top of it, carrying [navContext]
+  /// as the route's `extra` like a board tap does. The push has to wait for the
+  /// `go` to land: GoRouter pushes onto the delegate's *current*
   /// configuration, which until then is still the splash.
   Future<void> _goThenPush(
     GoRouter router,
     String boardLoc,
-    Map<String, String?> tap,
-  ) async {
+    Map<String, String?> tap, {
+    CardNavContext? navContext,
+  }) async {
     final delegate = router.routerDelegate;
     final landed = Completer<void>();
     void listener() {
@@ -185,7 +196,7 @@ class LaunchRestorer {
     final path = BoardScreen.cardPathForTap(tap);
     // Still on the Board tab: nothing else navigated while the `go` landed.
     final onBoard = delegate.currentConfiguration.uri.path == AppTab.board.path;
-    if (path != null && onBoard) router.push(path);
+    if (path != null && onBoard) router.push(path, extra: navContext);
   }
 
   void _cardToast(String text) {
@@ -201,10 +212,14 @@ sealed class _CardCheck {
 }
 
 final class _Live extends _CardCheck {
-  const _Live(this.stageId, this.status);
+  const _Live(this.stageId, this.status, this.column);
 
   final int stageId;
   final String? status;
+
+  /// The card's stage column as its ‹ › context; null when the server sent
+  /// none (or none that names the card).
+  final CardNavContext? column;
 }
 
 final class _Archived extends _CardCheck {

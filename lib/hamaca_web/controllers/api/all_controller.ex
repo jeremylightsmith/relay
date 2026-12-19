@@ -82,12 +82,18 @@ defmodule HamacaWeb.Api.AllController do
 
   # RLY-98: the native card screen's mount fetch — the light card shape (incl. pr_url),
   # not show/1's heavy timeline/spec/plan. RLY-91 extends this when the spec sheet lands.
+  # RE532: plus the card's stage `column` (Cards.nav_column/2 — the card-tap bridge's list),
+  # so a restored card gets its ‹ ›. resolve_ref/3's board has no stages preloaded; the
+  # stages loaded for the render are put on it rather than queried twice.
   def show(conn, %{"ref" => ref} = params) do
     case Cards.resolve_ref(conn.assigns.current_user, ref, params["board"]) do
       {:ok, board, card} ->
+        stages = Boards.list_stages(board)
+        column = Cards.nav_column(%{board | stages: stages}, card)
+
         conn
         |> put_view(json: CardJSON)
-        |> render(:summary, board: board, card: card, stages: Boards.list_stages(board))
+        |> render(:summary, board: board, card: card, stages: stages, column: column)
 
       {:error, _reason} = error ->
         error

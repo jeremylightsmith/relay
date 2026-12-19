@@ -1,77 +1,38 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../api/api_client.dart';
 import '../../api/plan_paused.dart';
 import '../auth/auth_controller.dart';
-import '../boards/current_board.dart';
+import '../card/card_nav_context.dart';
 import '../card/card_screen.dart';
 import '../needs_you/feed_controller.dart';
-import '../needs_you/feed_repository.dart';
-import '../needs_you/models/feed_row.dart';
 import 'decision_api.dart';
-
-/// One row of the snapshot the human is walking.
-class QueueItem {
-  const QueueItem({
-    required this.ref,
-    required this.boardSlug,
-    required this.boardName,
-    required this.title,
-    required this.kind,
-    this.stage,
-    this.reason,
-    this.questions,
-  });
-
-  factory QueueItem.fromRow(FeedRow row) => QueueItem(
-    ref: row.ref,
-    boardSlug: row.board.slug,
-    boardName: row.board.name,
-    title: row.title,
-    kind: row.kind,
-    stage: row.stage,
-    reason: row.reason,
-    questions: row.questions,
-  );
-
-  final String ref;
-  final String boardSlug;
-
-  /// INPUT-01's breadcrumb is `<Board> / <Stage>` (RLY-89).
-  final String boardName;
-  final String title;
-  final String kind;
-  final String? stage;
-
-  /// The row's one-line "why it needs you". RLY-89: on a **legacy** needs_input row
-  /// (`questions == null`) this IS the question — `FeedJSON.reason/1` renders it from
-  /// the flattened `meta["question"]` — so it is what the free-text mode prompts with.
-  final String? reason;
-
-  /// RLY-89: the structured questions, straight off the feed snapshot — null on an
-  /// in_review row and on a card blocked with a plain-string question.
-  final List<FeedQuestion>? questions;
-}
 
 class ReviewQueueState {
   const ReviewQueueState({
-    this.items = const [],
-    this.index = 0,
+    this.navContext,
+    this.backLabel,
     this.banner,
     this.error,
     this.inFlight = false,
     this.planPaused = false,
   });
 
-  final List<QueueItem> items;
-  final int index;
+  /// The list the human is walking — the very ‹ › context the card was opened
+  /// with (RE532: one list, not two), sitting on the card on screen.
+  final CardNavContext? navContext;
+
+  /// The origin's back label ([CardScreen.backFromBoard] /
+  /// [CardScreen.backFromNeedsYou]); it rides onto every card the walk lands on
+  /// and decides which kinds the walk stops at.
+  final String? backLabel;
 
   /// Consumed by the *next* screen (via [ReviewQueue.takeBanner]), so "Approved ·
-  /// RLY-42" lands over the item you arrive at — never over a screen about to be
-  /// replaced.
+  /// RLY-42 → Plan" lands over the card you arrive at — never over a screen about
+  /// to be replaced.
   final String? banner;
 
   /// Shown on the screen we stayed on, because the decision failed.
@@ -87,12 +48,15 @@ class ReviewQueueState {
   /// render [planPausedMessage] inline instead.
   final bool planPaused;
 
-  QueueItem? get current =>
-      index >= 0 && index < items.length ? items[index] : null;
+  CardNavItem? get current => navContext?.current;
+
+  /// Opened from the Needs-you inbox, whose walk also stops at needs_input cards
+  /// ([CardNavContext.walkKinds]).
+  bool get needsYouOrigin => backLabel == CardScreen.backFromNeedsYou;
 
   ReviewQueueState copyWith({
-    List<QueueItem>? items,
-    int? index,
+    CardNavContext? navContext,
+    String? backLabel,
     String? banner,
     String? error,
     bool? inFlight,
@@ -100,8 +64,8 @@ class ReviewQueueState {
     bool clearBanner = false,
     bool clearError = false,
   }) => ReviewQueueState(
-    items: items ?? this.items,
-    index: index ?? this.index,
+    navContext: navContext ?? this.navContext,
+    backLabel: backLabel ?? this.backLabel,
     banner: clearBanner ? null : (banner ?? this.banner),
     error: clearError ? null : (error ?? this.error),
     inFlight: inFlight ?? this.inFlight,
@@ -109,12 +73,42 @@ class ReviewQueueState {
   );
 }
 
-/// The queue-clearing walk: decide, advance, repeat until the snapshot is empty.
+/// Where a settled decision sends the human (RE532). Sealed so [navigateQueue]
+/// handles both arms.
+sealed class QueueDestination {
+  const QueueDestination();
+}
+
+/// The next card in the origin list that still needs review. [navContext] is the
+/// shrunken list sitting on [item] — pushed as the route's `extra`, so ‹ › keep
+/// working and the landing card leaves the queue as is (see `CardScreen`'s seed).
+final class ToCard extends QueueDestination {
+  const ToCard({
+    required this.item,
+    required this.navContext,
+    required this.path,
+  });
+
+  final CardNavItem item;
+  final CardNavContext navContext;
+  final String path;
+}
+
+/// Nothing left to review in the origin list: pop back to it and toast [banner].
+final class BackToOrigin extends QueueDestination {
+  const BackToOrigin({required this.banner});
+
+  final String banner;
+}
+
+/// The review walk: decide, advance to the next card that still needs review,
+/// repeat until nothing in the origin list does.
 ///
-/// **A snapshot, not a live list** (D3). `Cards.needs_you_feed/1` orders
-/// most-recently-blocked first, so refetching and taking the top row would let a card
-/// blocked *while you were deciding* jump the line and reorder the queue under you.
-/// Snapshotting means you clear exactly what you saw, in the order you saw it.
+/// **A snapshot, not a live list** (D3). The list is the one the card was opened
+/// from — a board column or the Needs-you inbox, as the human saw it — and the
+/// walk never refetches it: a card blocked *while you were deciding* must not
+/// jump the line and reorder the walk under you. The decided card leaves the
+/// list ([CardNavContext.afterDecision]), so ‹ › step through what is left.
 ///
 /// Reused by RLY-89 for the needs-input auto-advance, so the name and shape are a
 /// published contract.
@@ -122,22 +116,13 @@ class ReviewQueue extends Notifier<ReviewQueueState> {
   @override
   ReviewQueueState build() => const ReviewQueueState();
 
-  /// Snapshot the feed's ordered rows and sit on [atRef].
-  void enter({required List<FeedRow> rows, required String atRef}) {
-    final items = rows.map(QueueItem.fromRow).toList(growable: false);
-    final at = items.indexWhere((i) => i.ref == atRef);
-    state = ReviewQueueState(items: items, index: at < 0 ? 0 : at);
+  /// Start a fresh walk over [navContext], opened from [backLabel]'s list.
+  /// Clears any lingering banner, error and planPaused.
+  void enter({required CardNavContext navContext, String? backLabel}) {
+    state = ReviewQueueState(navContext: navContext, backLabel: backLabel);
   }
 
-  /// A deep-link arrival (a push-notification tap, or any route the inbox tap
-  /// didn't snapshot) has no walk to continue: seed one containing just this
-  /// card. Deciding it runs off the end of the snapshot, and [advanceAfter]'s
-  /// refetch picks the walk up from the live feed — or lands on the inbox.
-  void enterSingle(QueueItem item) {
-    state = ReviewQueueState(items: [item]);
-  }
-
-  /// Approve the current item. Returns where to navigate, or null to stay put.
+  /// Approve the current item. Returns where to go, or null to stay put.
   ///
   /// [cardRef] and [boardSlug] are what the *screen* believes it is approving —
   /// the card host is reachable by a push deep link, so the route can disagree
@@ -145,7 +130,7 @@ class ReviewQueue extends Notifier<ReviewQueueState> {
   /// Approve is irreversible and refs are only unique within a board, so a
   /// mismatch surfaces as [ReviewQueueState.error] and issues no POST — never a
   /// silent approve of whatever the cursor happens to sit on.
-  Future<String?> approveCurrent({
+  Future<QueueDestination?> approveCurrent({
     required String cardRef,
     required String boardSlug,
   }) async {
@@ -165,7 +150,7 @@ class ReviewQueue extends Notifier<ReviewQueueState> {
       final result = await ref
           .read(decisionApiProvider)
           .approve(ref: item.ref, boardSlug: item.boardSlug);
-      return await _settle(result, item, okBanner: 'Approved · ${item.ref}');
+      return await _settle(result, item, okVerb: 'Approved');
     } finally {
       state = state.copyWith(inFlight: false);
     }
@@ -184,7 +169,7 @@ class ReviewQueue extends Notifier<ReviewQueueState> {
   /// must match. A mismatch surfaces as `state.error` rather than silently
   /// returning null: an inert Send back button that never explains itself would
   /// otherwise look enabled and just do nothing forever.
-  Future<String?> rejectCurrent({
+  Future<QueueDestination?> rejectCurrent({
     required String cardRef,
     required String boardSlug,
     required String note,
@@ -205,26 +190,34 @@ class ReviewQueue extends Notifier<ReviewQueueState> {
       final result = await ref
           .read(decisionApiProvider)
           .reject(ref: item.ref, boardSlug: item.boardSlug, note: note);
-      return await _settle(result, item, okBanner: 'Sent back · ${item.ref}');
+      return await _settle(result, item, okVerb: 'Sent back');
     } finally {
       state = state.copyWith(inFlight: false);
     }
   }
 
-  Future<String?> _settle(
+  Future<QueueDestination?> _settle(
     DecisionResult result,
-    QueueItem item, {
-    required String okBanner,
+    CardNavItem item, {
+    required String okVerb,
   }) async {
     switch (result) {
-      case DecisionOk():
+      case DecisionOk(:final stageName):
         _reconcileFeed(item);
-        return advanceAfter(banner: okBanner);
+        final stage = stageName == null ? '' : ' → $stageName';
+        return advanceAfter(
+          banner: '$okVerb · ${item.ref}$stage',
+          decidedRef: item.ref,
+        );
       // Someone cleared it on the web while we walked. Not a failure — and
       // either way the row no longer needs you, so it leaves the inbox too.
       case DecisionFailed(code: 'not_in_review'):
+        // Same advance rule, but the banner never carries the "nothing left"
+        // suffix — "Already handled · <REF>" is the whole message (RE532).
         _reconcileFeed(item);
-        return advanceAfter(banner: 'Already handled · ${item.ref}');
+        final handled = 'Already handled · ${item.ref}';
+        final dest = advanceAfter(banner: handled, decidedRef: item.ref);
+        return dest is BackToOrigin ? BackToOrigin(banner: handled) : dest;
       // The token expired or was revoked; the router sends a signed-out user to /welcome.
       case DecisionFailed(code: 'unauthorized'):
         await ref.read(authProvider.notifier).signOut();
@@ -243,72 +236,48 @@ class ReviewQueue extends Notifier<ReviewQueueState> {
 
   /// RLY-128 D2: a settled decision means the row no longer needs you — drop
   /// it from the live inbox immediately, then reconcile with an unawaited
-  /// background refetch. Runs before [advanceAfter], so the row is gone the
-  /// moment you back out, mid-queue or not. Guarded by [Ref.exists] for the
-  /// same reason as [advanceAfter]'s applyFeed: a cold container must not pay
-  /// for a build-time fetch. The walk itself never reads the feed — snapshot
-  /// semantics (D3 of RLY-88) are untouched.
+  /// background refetch, so the row is gone the moment you back out, mid-walk
+  /// or not. Guarded by [Ref.exists]: a cold container (nothing has watched
+  /// the inbox yet) must not pay for a build-time fetch. The walk itself never
+  /// reads the feed — snapshot semantics (D3 of RLY-88) are untouched.
   ///
   /// Uses [FeedController.reconcile], not [FeedController.refresh]: this is an
   /// automatic background fetch, not a user-initiated one, so a transient
   /// failure must not flip the optimistically-cleared inbox to the full-screen
-  /// error state — especially since this races [advanceAfter]'s own
-  /// authoritative `applyFeed` at the end of the snapshot.
-  void _reconcileFeed(QueueItem item) {
+  /// error state.
+  void _reconcileFeed(CardNavItem item) {
     if (!ref.exists(feedControllerProvider)) return;
     final feed = ref.read(feedControllerProvider.notifier);
     feed.removeRow(ref: item.ref, boardSlug: item.boardSlug);
     unawaited(feed.reconcile());
   }
 
-  /// Record [banner] for the screen we land on, step the snapshot, and return the
-  /// route to go to. At the end of the snapshot, refetch **once**: fresh rows
-  /// re-snapshot at 0 and the walk continues; nothing fresh lands on the inbox,
-  /// which renders EMPTY-01 (RLY-85's).
-  ///
-  /// That refetched page is also handed straight to [feedControllerProvider]
-  /// (when it's alive) so the inbox is current the instant we land on it — the
-  /// queue walk's own `router.go('/needs-you')`/`pushReplacement` exit never
-  /// completes `NeedsYouScreen._openCard`'s awaited `push`, so nothing else
-  /// refreshes it. Guarded by [Ref.exists] rather than an unconditional
-  /// `.notifier` read so a cold container (nothing has watched the inbox yet,
-  /// as in these tests) doesn't pay for a redundant build-time fetch.
-  Future<String> advanceAfter({required String banner}) async {
-    final next = state.index + 1;
-    if (next < state.items.length) {
-      state = state.copyWith(index: next, banner: banner, clearError: true);
-      return routeFor(state.items[next]);
+  /// Step the walk past [decidedRef] ([CardNavContext.afterDecision]) and say
+  /// where to go. A next card records [banner] for the screen we land on; with
+  /// nothing left the walk is over — [banner] travels on the [BackToOrigin]
+  /// (toasted over the origin) and the state keeps none for a card screen to take.
+  QueueDestination advanceAfter({
+    required String banner,
+    required String decidedRef,
+  }) {
+    final next = state.navContext?.afterDecision(
+      decidedRef,
+      needsYouOrigin: state.needsYouOrigin,
+    );
+    final item = next?.current;
+    if (next == null || item == null) {
+      state = ReviewQueueState(backLabel: state.backLabel);
+      return BackToOrigin(banner: '$banner$_nothingLeftSuffix');
     }
-
-    final page = await _refetch();
-    if (ref.exists(feedControllerProvider)) {
-      ref.read(feedControllerProvider.notifier).applyFeed(page);
-    }
-    // RE376: the walk never leaves the current board — the inbox it came from
-    // only lists that board's rows, so the re-snapshot doesn't either.
-    final board = ref.read(currentBoardProvider.notifier);
-    await board.ready;
-    final rows = rowsForBoard(page.rows, ref.read(currentBoardProvider).slug);
-    if (rows.isEmpty) {
-      state = ReviewQueueState(banner: banner);
-      return '/needs-you';
-    }
-
-    final items = rows.map(QueueItem.fromRow).toList(growable: false);
-    state = ReviewQueueState(items: items, banner: banner);
-    return routeFor(items.first);
+    state = state.copyWith(navContext: next, banner: banner, clearError: true);
+    return ToCard(
+      item: item,
+      navContext: next,
+      path: routeFor(item, backLabel: state.backLabel),
+    );
   }
 
-  /// A feed we cannot reach is indistinguishable from an empty one *for this
-  /// purpose*: either way the walk is over and the inbox is where to land — and the
-  /// inbox has its own retry.
-  Future<FeedPage> _refetch() async {
-    try {
-      return await ref.read(feedRepositoryProvider).fetchFeed();
-    } on ApiException {
-      return const FeedPage(rows: <FeedRow>[], meta: FeedMeta(count: 0));
-    }
-  }
+  static const _nothingLeftSuffix = ' · Nothing left to review here';
 
   /// The banner, once. Null afterwards, so the next screen does not re-show it.
   String? takeBanner() {
@@ -327,27 +296,35 @@ final reviewQueueProvider = NotifierProvider<ReviewQueue, ReviewQueueState>(
   ReviewQueue.new,
 );
 
-/// Where a queue item is answered or reviewed. **The one routing rule** — the inbox tap
-/// (`needs_you_screen`) and the queue's own advance must agree, or opening a card and
-/// advancing to it would land on different screens.
+/// The card host route for [item]. **The one card-route rule** (RE532) — the
+/// inbox tap, the ‹ › step and the walk's [ToCard] all build it here, or opening a
+/// card and advancing to it would land on different screens.
 ///
-/// RLY-156: **no longer branches.** Both kinds go to the unified `/cards/:ref` card host
-/// (RLY-87), `board` and `kind` riding along so it picks its bottom bar — and so a
-/// needs_input card is answered through the web stepper inside the host's webview, the
-/// same surface the Board tab opens. The native answer screen it used to fork to is gone.
-///
-/// RE393: `back` names the list the card was opened from for the web nav bar.
-String routeFor(QueueItem item) =>
-    '/cards/${item.ref}?board=${item.boardSlug}&kind=${item.kind}'
-    '&back=${Uri.encodeQueryComponent(CardScreen.backFromNeedsYou)}';
+/// RLY-156: every kind goes to the unified `/cards/:ref` card host (RLY-87), `board`
+/// and `kind` riding along so it picks its bottom bar. RE393: `back` names the list
+/// the card was opened from for the web nav bar.
+String routeFor(CardNavItem item, {String? backLabel}) {
+  final kind = item.kind == null ? '' : '&kind=${item.kind}';
+  final back = backLabel == null || backLabel.isEmpty
+      ? ''
+      : '&back=${Uri.encodeQueryComponent(backLabel)}';
+  return '/cards/${item.ref}?board=${item.boardSlug}$kind$back';
+}
 
-/// Applies a destination from [ReviewQueue]. `/needs-you` goes back to the shell tab;
-/// a card *replaces* the one just decided, so clearing a long queue never grows the
-/// stack and Back still reaches the inbox.
-void navigateQueue(GoRouter router, String dest) {
-  if (dest == '/needs-you') {
-    router.go(dest);
-  } else {
-    router.pushReplacement(dest);
+/// Applies a [QueueDestination]. A next card *replaces* the one just decided —
+/// carrying the walk's context as `extra`, so ‹ › keep working — and clearing a
+/// long walk never grows the stack. [BackToOrigin] pops to the origin (or, on a
+/// root route, lands on Needs you) via [CardScreen.navBack], which toasts through
+/// the app-wide [messenger] — never the disposed card's own Scaffold.
+void navigateQueue(
+  GoRouter router,
+  QueueDestination dest, {
+  GlobalKey<ScaffoldMessengerState>? messenger,
+}) {
+  switch (dest) {
+    case ToCard(:final path, :final navContext):
+      router.pushReplacement(path, extra: navContext);
+    case BackToOrigin(:final banner):
+      CardScreen.navBack(router, messenger: messenger, message: banner);
   }
 }

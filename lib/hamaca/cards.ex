@@ -681,6 +681,19 @@ defmodule Hamaca.Cards do
   end
 
   @doc """
+  The card's stage column as navigation entries, `%{ref:, kind:}` each, in `stage_column/2`
+  order with `Schemas.Card.nav_kind/1` as the kind (RE532). The single source of the native
+  ‹ › list — the embed card-tap bridge's `cards` payload and `GET /api/all/cards/:ref`'s
+  `column` both read it, so the two can never disagree. Requires `board.stages` preloaded.
+  """
+  @spec nav_column(Board.t(), Card.t()) :: [%{ref: String.t(), kind: String.t() | nil}]
+  def nav_column(%Board{} = board, %Card{stage_id: stage_id}) do
+    board
+    |> stage_column(stage_id)
+    |> Enum.map(&%{ref: ref(board, &1), kind: Card.nav_kind(&1)})
+  end
+
+  @doc """
   The ref of the next card awaiting review in the decided card's lane, in
   `stage_column/2` order — what the review drawer advances to after an Approve or
   Request changes (RE388). `nil` when no other card in the lane awaits review.

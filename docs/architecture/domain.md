@@ -402,7 +402,11 @@ sharing behavior.
   `needs_input`, `failed`, …), sub-tasks, spec/plan/branch/pr fields, approve/reject
   (after a decision, `next_awaiting_review/4` names the next card in the lane awaiting review —
   `Schemas.Card.awaiting_review?/1` — in `stage_column/2` order, wrapping, for the review drawer
-  to advance to, RE388), needs-input questions. `answer_input/4` (`image_notes:
+  to advance to, RE388), needs-input questions. `nav_column/2` (RE532) is the card's column as
+  `%{ref, kind}` entries in `stage_column/2` order, with `Schemas.Card.nav_kind/1` (`"in_review"`
+  / `"needs_input"` / `"failed"` / `nil`) as the ONE card-tap kind mapping — the board's
+  card-tap bridge (`BoardLive`'s `card-tap` `kind` + `cards`) and `GET /api/all/cards/:ref`'s
+  `column` both read it. `answer_input/4` (`image_notes:
   [{question_number, image_ids}]`) and `reject/4` (`image_ids:`) post each non-empty image
   list as an image-only note tagged with its origin (`{:answer, n}` / `:rejection`) *before*
   the answer / changes-requested comment, all in one `Repo.transaction` — a failed answer or
@@ -598,7 +602,12 @@ sharing behavior.
   worktree on its next heartbeat. The drawer's confirm says so ("Its active run will be
   cancelled.") only when the card has an active run. Unarchiving never revives that run. Both
   are idempotent through the domain functions (a repeat logs nothing), and neither is on the
-  `/api/all` user-token scope.
+  `/api/all` user-token scope. On that scope (RE532), the decision responses (`POST
+  /api/all/cards/:ref/approve|reject`, like every `CardJSON.data/4` envelope) carry
+  `stage_name` — the display name of the card's stage after the decision (`"Plan"`, or
+  `"Plan · Review"` for a sub-lane; `nil` if not in the board's stages) — and the card show
+  (`GET /api/all/cards/:ref`, `CardJSON.summary/1`) carries `column`, the card's
+  `Cards.nav_column/2`.
   The per-board summary — top-level `stage_count`, non-archived `card_count`, `ai_active?`,
   and both needs-you counts (`needs_you_count`, the web's three-type sum, and
   `needs_you_two_type`, the mobile count, ADR 0005), plus the user's personal `starred?`

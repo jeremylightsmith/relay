@@ -205,7 +205,23 @@ pending push tap wins, and an interactive sign-in still primes push permission. 
 is checked with `GET /api/all/cards/:ref?board=<slug>` (3 s bound). If it's live, it reopens silently
 over its current stage. If it was archived, the board opens on the card's stage with the toast
 `<REF> was archived`; a 404 opens the remembered stage with `<REF> was deleted`. On a timeout or
-any other failure, the card opens unverified. A restored stage the board no longer has
+any other failure, the card opens unverified. The check also returns the card's stage `column`
+(`[{ref, kind}]`, `Hamaca.Cards.nav_column/2` — the same list the board's card-tap bridge sends,
+RE532), which the app uses for the restored card's ‹ ›: the card is pushed with that column as
+its `CardNavContext` (the route's `extra`, as a board tap does), so it also gets the review walk.
+An older server that sends no `column` (or an unverified open) leaves ‹ › inert. The card screen
+never shows a blank page while its webview loads (`CardLoadController`): a native header and
+`Opening <REF>…` cover the body until the main frame's `onLoadStop`. A main-frame error (ignoring
+iOS's cancelled navigations), a main-frame HTTP status ≥ 400, or 15 s with no load
+(`CardScreen.loadTimeout`, unrelated to the 3 s check) shows `Couldn't open <REF>` with Retry
+(reload the card URL) and Back to board (pop, else the Board tab). When the launch-time
+`/api/auth/native/me` verify gets no answer at all (server unreachable, not a rejection),
+`AuthController` keeps the stored session and lands `signedIn` with `offline: true` and no
+bearer (RE532), so the launch still reaches the remembered card and its `Couldn't open <REF>`
+instead of Welcome. `AuthController.reverify()` (one shared round-trip) re-runs the verify once
+the server is back: from Retry, and from `ApiClient`'s bearer interceptor on any `/api/all` call
+made without a token (the review bar, the inbox). A 2xx gives the session its token; a rejection
+signs out as on launch. A restored stage the board no longer has
 (`relayStageMissing`) toasts `The <Stage> stage no longer exists`, once, and never after a card
 toast. A restored card puts the board webview *under* the pushed card, where the pager's one-shot
 `?stage=` scroll runs with no real layout and drifts. So `BoardScreen` drops `relayStageChanged`

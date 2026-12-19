@@ -3,15 +3,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:relay_mobile/api/plan_paused.dart';
+import 'package:relay_mobile/app/messenger.dart';
 import 'package:relay_mobile/app/theme.dart';
 import 'package:relay_mobile/features/auth/auth_controller.dart';
+import 'package:relay_mobile/features/card/card_nav_context.dart';
+import 'package:relay_mobile/features/card/card_screen.dart';
 import 'package:relay_mobile/features/decisions/decision_api.dart';
 import 'package:relay_mobile/features/decisions/reject_note_screen.dart';
 import 'package:relay_mobile/features/decisions/review_queue.dart';
 import 'package:relay_mobile/features/needs_you/feed_repository.dart';
 import 'package:relay_mobile/features/voice/voice_engines.dart';
 
-import 'review_queue_test.dart' show FakeDecisionApi, FakeFeedRepository, row;
+import 'review_queue_test.dart'
+    show FakeDecisionApi, FakeFeedRepository, item, okTo, walk;
 import 'support/fake_auth.dart';
 import 'support/fake_voice_transcriber.dart';
 
@@ -78,7 +82,12 @@ Future<GoRouter> pumpReject(
   if (seedQueue) {
     container
         .read(reviewQueueProvider.notifier)
-        .enter(rows: [row('RLY-A'), row('RLY-B')], atRef: 'RLY-A');
+        .enter(
+          navContext: walk([
+            item('RLY-A', slug: 'relay'),
+            item('RLY-B', slug: 'relay'),
+          ]),
+        );
   }
 
   final router = _router(initialLocation: initialLocation, voice: voice);
@@ -492,4 +501,112 @@ void main() {
       expect(_send, findsOneWidget, reason: 'still on the reject screen');
     },
   );
+
+  group('RE532: Send back follows the origin list', () {
+    /// The real card host over a `/board` origin, so the walk's landing
+    /// [CardScreen] (and its ‹ › context) is observable.
+    Future<void> pumpHost(
+      WidgetTester tester, {
+      required DecisionApi api,
+      required CardNavContext navContext,
+    }) async {
+      final container = ProviderContainer(
+        overrides: [
+          decisionApiProvider.overrideWithValue(api),
+          feedRepositoryProvider.overrideWithValue(FakeFeedRepository()),
+          authProvider.overrideWith(_signedInAuth),
+        ],
+      );
+      addTearDown(container.dispose);
+      final router = GoRouter(
+        initialLocation: '/board',
+        routes: [
+          GoRoute(
+            path: '/board',
+            builder: (c, s) =>
+                const Scaffold(body: Text('board', key: Key('board_stub'))),
+          ),
+          GoRoute(
+            path: '/cards/:ref',
+            builder: (c, s) => CardScreen(
+              cardRef: s.pathParameters['ref']!,
+              boardSlug: s.uri.queryParameters['board'] ?? '',
+              kind: s.uri.queryParameters['kind'],
+              backLabel: s.uri.queryParameters['back'],
+              navContext: s.extra as CardNavContext?,
+              bodyBuilder: (_) => const Text('card body'),
+            ),
+          ),
+          GoRoute(
+            path: '/card/:ref/reject',
+            builder: (c, s) => RejectNoteScreen(
+              cardRef: s.pathParameters['ref']!,
+              boardSlug: s.uri.queryParameters['board'] ?? '',
+            ),
+          ),
+        ],
+      );
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp.router(
+            theme: RelayTheme.light,
+            scaffoldMessengerKey: container.read(scaffoldMessengerKeyProvider),
+            routerConfig: router,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      router.push(
+        '/cards/A?board=b&kind=in_review&back=Board',
+        extra: navContext,
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('card_reject')));
+      await tester.pumpAndSettle();
+      await tester.enterText(_input, 'nope');
+      await tester.pump();
+      await tester.tap(_send);
+      await tester.pumpAndSettle();
+    }
+
+    Finder snack(String text) =>
+        find.descendant(of: find.byType(SnackBar), matching: find.text(text));
+
+    testWidgets('lands on the next card needing review with its context', (
+      tester,
+    ) async {
+      await pumpHost(
+        tester,
+        api: FakeDecisionApi(okTo('Spec')),
+        navContext: walk([item('A'), item('C')]),
+      );
+
+      expect(_send, findsNothing, reason: 'the reject screen is gone');
+      expect(find.byType(CardScreen), findsOneWidget, reason: 'A was replaced');
+      final card = tester.widget<CardScreen>(find.byType(CardScreen));
+      expect(card.cardRef, 'C');
+      expect(card.navContext, isNotNull);
+      expect(snack('Sent back · A → Spec'), findsOneWidget);
+    });
+
+    testWidgets('with nothing left, pops back to the origin with the toast', (
+      tester,
+    ) async {
+      await pumpHost(
+        tester,
+        api: FakeDecisionApi(okTo('Spec')),
+        navContext: walk([item('A')]),
+      );
+
+      expect(_send, findsNothing);
+      expect(find.byType(CardScreen), findsNothing);
+      expect(find.byKey(const Key('board_stub')), findsOneWidget);
+      expect(
+        snack('Sent back · A → Spec · Nothing left to review here'),
+        findsOneWidget,
+      );
+    });
+  });
 }

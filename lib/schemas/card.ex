@@ -333,6 +333,17 @@ defmodule Schemas.Card do
   @spec awaiting_review?(t()) :: boolean()
   def awaiting_review?(%__MODULE__{status: status}), do: status == :in_review
 
+  @doc """
+  The card's navigation `kind` — `"in_review"`, `"needs_input"` or `"failed"`, else `nil` (RE532).
+  The ONE card-tap kind mapping: `Hamaca.Cards.nav_column/2` stamps it on every column entry, so
+  the board's card-tap bridge and `GET /api/all/cards/:ref` can never disagree about it.
+  """
+  @spec nav_kind(t()) :: String.t() | nil
+  def nav_kind(%__MODULE__{status: :in_review}), do: "in_review"
+  def nav_kind(%__MODULE__{status: :needs_input}), do: "needs_input"
+  def nav_kind(%__MODULE__{status: :failed}), do: "failed"
+  def nav_kind(%__MODULE__{}), do: nil
+
   # RE418: the statuses where a card explicitly waits on a human.
   @awaiting_human_statuses [:needs_input, :in_review]
 

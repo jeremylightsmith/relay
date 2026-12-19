@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:relay_mobile/api/plan_paused.dart';
+import 'package:relay_mobile/app/messenger.dart';
 import 'package:relay_mobile/app/theme.dart';
 import 'package:relay_mobile/features/auth/auth_controller.dart';
 import 'package:relay_mobile/features/board/board_prefs.dart';
@@ -13,7 +14,14 @@ import 'package:relay_mobile/features/decisions/review_queue.dart';
 import 'package:relay_mobile/features/needs_you/feed_repository.dart';
 
 import 'review_queue_test.dart'
-    show BlockedDecisionApi, FakeDecisionApi, FakeFeedRepository, row;
+    show
+        BlockedDecisionApi,
+        FakeDecisionApi,
+        FakeFeedRepository,
+        item,
+        okTo,
+        refsOf,
+        walk;
 import 'support/fake_auth.dart';
 
 /// Counts (re)mounts of the body slot — the webview stand-in. Advancing
@@ -39,45 +47,65 @@ class _MountCounterState extends State<MountCounter> {
       const Text('card body', key: Key('stub_card_body'));
 }
 
-GoRouter _router({WidgetBuilder? bodyBuilder}) => GoRouter(
-  initialLocation: '/needs-you',
-  routes: [
-    GoRoute(
-      path: '/needs-you',
-      builder: (c, s) =>
-          const Scaffold(body: Text('inbox', key: Key('inbox_stub'))),
-    ),
-    GoRoute(
-      path: '/cards/:ref',
-      builder: (c, s) => CardScreen(
-        cardRef: s.pathParameters['ref']!,
-        boardSlug: s.uri.queryParameters['board'] ?? '',
-        kind: s.uri.queryParameters['kind'],
-        backLabel: s.uri.queryParameters['back'],
-        navContext: s.extra as CardNavContext?,
-        bodyBuilder: bodyBuilder ?? (_) => const Text('card body'),
-      ),
-    ),
-    GoRoute(
-      path: '/card/:ref/reject',
-      builder: (c, s) => Scaffold(
-        body: Text(
-          'reject ${s.pathParameters['ref']}',
-          key: const Key('reject_stub'),
+GoRouter _router({WidgetBuilder? bodyBuilder, String origin = '/needs-you'}) =>
+    GoRouter(
+      initialLocation: origin,
+      routes: [
+        GoRoute(
+          path: '/needs-you',
+          builder: (c, s) =>
+              const Scaffold(body: Text('inbox', key: Key('inbox_stub'))),
         ),
-      ),
-    ),
-  ],
-);
+        GoRoute(
+          path: '/board',
+          builder: (c, s) =>
+              const Scaffold(body: Text('board', key: Key('board_stub'))),
+        ),
+        GoRoute(
+          path: '/cards/:ref',
+          builder: (c, s) => CardScreen(
+            cardRef: s.pathParameters['ref']!,
+            boardSlug: s.uri.queryParameters['board'] ?? '',
+            kind: s.uri.queryParameters['kind'],
+            backLabel: s.uri.queryParameters['back'],
+            navContext: s.extra as CardNavContext?,
+            bodyBuilder: bodyBuilder ?? (_) => const Text('card body'),
+          ),
+        ),
+        GoRoute(
+          path: '/card/:ref/reject',
+          builder: (c, s) => Scaffold(
+            body: Text(
+              'reject ${s.pathParameters['ref']}',
+              key: const Key('reject_stub'),
+            ),
+          ),
+        ),
+      ],
+    );
 
+/// The walk an inbox tap hands the card host by default: RLY-A, then RLY-B.
+final _defaultWalk = walk([
+  item('RLY-A', slug: 'relay'),
+  item('RLY-B', slug: 'relay'),
+]);
+
+/// Pushes the card host at [at] over [origin]. The route's `extra` is
+/// [navContext] (default: [_defaultWalk]) unless [cold] — a push deep link with
+/// no context. [root] opens the card *as* the root route (nothing to pop).
+/// [before] runs against the container before anything is pumped.
 Future<({ProviderContainer container, GoRouter router})> pumpCardHost(
   WidgetTester tester, {
   required DecisionApi api,
   FeedRepository? feed,
-  bool seedQueue = true,
   WidgetBuilder? bodyBuilder,
   ThemeData? theme,
   String at = '/cards/RLY-A?board=relay&kind=in_review',
+  String origin = '/needs-you',
+  CardNavContext? navContext,
+  bool cold = false,
+  bool root = false,
+  void Function(ProviderContainer container)? before,
 }) async {
   final container = ProviderContainer(
     overrides: [
@@ -92,27 +120,30 @@ Future<({ProviderContainer container, GoRouter router})> pumpCardHost(
     ],
   );
   addTearDown(container.dispose);
-  if (seedQueue) {
-    // The inbox tap's snapshot: RLY-A first, RLY-B next.
-    container
-        .read(reviewQueueProvider.notifier)
-        .enter(rows: [row('RLY-A'), row('RLY-B')], atRef: 'RLY-A');
-  }
-  final router = _router(bodyBuilder: bodyBuilder);
+  before?.call(container);
+  final router = _router(bodyBuilder: bodyBuilder, origin: origin);
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp.router(
         theme: theme ?? RelayTheme.light,
+        scaffoldMessengerKey: container.read(scaffoldMessengerKeyProvider),
         routerConfig: router,
       ),
     ),
   );
   await tester.pumpAndSettle();
-  router.push(at);
+  if (root) {
+    router.go(at);
+  } else {
+    router.push(at, extra: cold ? null : (navContext ?? _defaultWalk));
+  }
   await tester.pumpAndSettle();
   return (container: container, router: router);
 }
+
+CardScreen _card(WidgetTester tester) =>
+    tester.widget<CardScreen>(find.byType(CardScreen));
 
 void main() {
   group('RE405: CardScreen owns the top safe-area inset', () {
@@ -334,37 +365,161 @@ void main() {
     },
   );
 
-  testWidgets('clearing the last item lands on the inbox', (tester) async {
-    final api = FakeDecisionApi();
-    await pumpCardHost(tester, api: api);
+  group('RE532: the walk follows the origin list', () {
+    testWidgets('Approve lands on the next card needing review with ‹ › on '
+        'the shrunken list', (tester) async {
+      await pumpCardHost(
+        tester,
+        api: FakeDecisionApi(okTo('Plan')),
+        origin: '/board',
+        at: '/cards/A?board=b&kind=in_review&back=Board',
+        navContext: walk([item('A'), item('B', kind: null), item('C')]),
+      );
 
-    await tester.tap(find.byKey(const Key('card_approve')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('card_approve')));
-    await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('card_approve')));
+      await tester.pumpAndSettle();
 
-    expect(api.approved, ['RLY-A', 'RLY-B']);
-    // The refetch found nothing fresh → the inbox, which renders EMPTY-01
-    // (RLY-85's) — never a CORE-08 confirmation screen (D1).
-    expect(find.byKey(const Key('inbox_stub')), findsOneWidget);
+      final card = _card(tester);
+      expect(card.cardRef, 'C');
+      expect(card.kind, 'in_review');
+      expect(card.backLabel, 'Board');
+      expect(refsOf(card.navContext), ['B', 'C']);
+      expect(card.navContext!.index, 1);
+      expect(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.text('Approved · A → Plan'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byKey(const Key('card_approve')), findsOneWidget);
+    });
+
+    testWidgets('nothing left to review pops back to the origin with the '
+        'app-wide toast', (tester) async {
+      await pumpCardHost(
+        tester,
+        api: FakeDecisionApi(okTo('Plan')),
+        origin: '/board',
+        at: '/cards/A?board=b&kind=in_review&back=Board',
+        navContext: walk([item('A'), item('B', kind: null)]),
+      );
+
+      await tester.tap(find.byKey(const Key('card_approve')));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(CardScreen), findsNothing);
+      expect(find.byKey(const Key('board_stub')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.text(
+            'Approved · A → Plan · Nothing left to review here',
+          ),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a card opened at a root route goes to Needs you when the '
+        'walk is over', (tester) async {
+      final api = FakeDecisionApi(okTo('Plan'));
+      await pumpCardHost(
+        tester,
+        api: api,
+        at: '/cards/A?board=b&kind=in_review',
+        origin: '/board',
+        root: true,
+      );
+
+      await tester.tap(find.byKey(const Key('card_approve')));
+      await tester.pumpAndSettle();
+
+      expect(api.approved, ['A']);
+      expect(find.byKey(const Key('inbox_stub')), findsOneWidget);
+    });
+
+    testWidgets('a card landed on with the queue\'s own context does not '
+        're-seed, so the decision banner survives', (tester) async {
+      late CardNavContext landed;
+      final h = await pumpCardHost(
+        tester,
+        api: FakeDecisionApi(),
+        origin: '/board',
+        cold: true,
+        at: '/board',
+        root: true,
+        before: (c) {
+          c
+              .read(reviewQueueProvider.notifier)
+              .enter(
+                navContext: walk([item('A'), item('C')]),
+                backLabel: 'Board',
+              );
+        },
+      );
+      final dest = await h.container
+          .read(reviewQueueProvider.notifier)
+          .approveCurrent(cardRef: 'A', boardSlug: 'b');
+      landed = (dest! as ToCard).navContext;
+
+      h.router.push(
+        '/cards/C?board=b&kind=in_review&back=Board',
+        extra: landed,
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        identical(h.container.read(reviewQueueProvider).navContext, landed),
+        isTrue,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.text('Approved · A'),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('a card pushed with a new context re-seeds the queue even when '
+        'the queue sits on the same ref in a different list', (tester) async {
+      final ctx2 = walk([item('A'), item('C')]);
+      final h = await pumpCardHost(
+        tester,
+        api: FakeDecisionApi(),
+        origin: '/board',
+        at: '/cards/A?board=b&kind=in_review&back=Board',
+        navContext: ctx2,
+        before: (c) {
+          c
+              .read(reviewQueueProvider.notifier)
+              .enter(
+                navContext: walk([item('A'), item('B')]),
+                backLabel: 'Needs you',
+              );
+        },
+      );
+
+      final state = h.container.read(reviewQueueProvider);
+      expect(identical(state.navContext, ctx2), isTrue);
+      expect(state.backLabel, 'Board');
+    });
   });
 
   testWidgets(
-    'a deep-link arrival with no snapshot seeds this card and the bar works',
+    'a deep-link arrival with no context seeds this card, the bar works, and '
+    'the walk never fetches the feed',
     (tester) async {
       final api = FakeDecisionApi();
       final feed = FakeFeedRepository();
-      await pumpCardHost(tester, api: api, feed: feed, seedQueue: false);
+      await pumpCardHost(tester, api: api, feed: feed, cold: true);
 
       await tester.tap(find.byKey(const Key('card_approve')));
       await tester.pumpAndSettle();
 
       expect(api.approved, ['RLY-A']);
-      expect(
-        feed.calls,
-        1,
-        reason: 'end of the one-item snapshot picks up the live feed',
-      );
+      expect(feed.calls, 0, reason: 'the walk never refetches (D3)');
       expect(find.byKey(const Key('inbox_stub')), findsOneWidget);
     },
   );
@@ -375,7 +530,9 @@ void main() {
     (tester) async {
       final api = FakeDecisionApi();
       final h = await pumpCardHost(tester, api: api); // cursor on RLY-A
-      h.router.push('/cards/RLY-X?board=relay&kind=in_review'); // push tap
+      h.router.push(
+        '/cards/RLY-X?board=relay&kind=in_review',
+      ); // push tap, no extra
       await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const Key('card_approve')));
@@ -450,7 +607,7 @@ void main() {
       final h = await pumpCardHost(
         tester,
         api: FakeDecisionApi(),
-        seedQueue: false,
+        cold: true,
         bodyBuilder: tapBody,
         at: '/cards/RE1?board=demo&back=Board',
       );

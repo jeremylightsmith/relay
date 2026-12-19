@@ -1855,6 +1855,47 @@ defmodule Hamaca.CardsTest do
     end
   end
 
+  describe "nav_column/2" do
+    setup do
+      user = insert(:user)
+      board = Hamaca.Boards.get_or_create_default_board(user)
+      backlog = Enum.find(board.stages, &(&1.name == "Backlog"))
+      code = Enum.find(board.stages, &(&1.name == "Code"))
+      %{board: board, backlog: backlog, code: code}
+    end
+
+    defp column_card(stage, n, status) do
+      insert(:card, stage: stage, title: "Card #{n}", position: n, ref_number: n, status: status)
+    end
+
+    test "returns the card's column in stage_column order, each entry with its card-tap kind",
+         %{board: board, backlog: backlog} do
+      _c1 = column_card(backlog, 1, :working)
+      c2 = column_card(backlog, 2, :in_review)
+      _c3 = column_card(backlog, 3, :failed)
+      _c4 = column_card(backlog, 4, :needs_input)
+
+      key = board.key
+
+      assert Cards.nav_column(board, c2) == [
+               %{ref: "#{key}1", kind: nil},
+               %{ref: "#{key}2", kind: "in_review"},
+               %{ref: "#{key}3", kind: "failed"},
+               %{ref: "#{key}4", kind: "needs_input"}
+             ]
+    end
+
+    test "leaves out another stage's cards and archived cards, like stage_column/2",
+         %{board: board, backlog: backlog, code: code} do
+      c1 = column_card(backlog, 1, :working)
+      _other = column_card(code, 2, :in_review)
+      archived = column_card(backlog, 3, :in_review)
+      {:ok, _} = Cards.archive_card(archived)
+
+      assert Cards.nav_column(board, c1) == [%{ref: Cards.ref(board, c1), kind: nil}]
+    end
+  end
+
   describe "search/3" do
     test "finds a card by a word in its title, case-insensitively", %{board: board, stage: stage} do
       insert(:card, stage: stage, title: "Story map filter focus")

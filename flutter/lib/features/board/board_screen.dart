@@ -9,7 +9,9 @@ import '../../app/embedded_webview.dart';
 import '../../app/launch_restorer.dart';
 import '../../app/messenger.dart';
 import '../../app/tabs.dart';
+import '../../app/theme.dart';
 import '../../config.dart';
+import '../auth/auth_controller.dart';
 import '../boards/board_switcher.dart';
 import '../boards/current_board.dart';
 import '../card/card_nav_context.dart';
@@ -219,8 +221,12 @@ class BoardStageGate {
   int? setVisible(bool visible) {
     final revealed = visible && !_visible;
     _visible = visible;
-    return revealed ? _seenStageId ?? requestedStageId : null;
+    return revealed ? stageToShow : null;
   }
+
+  /// The stage page the board should show: the last one seen on screen, else
+  /// the requested one.
+  int? get stageToShow => _seenStageId ?? requestedStageId;
 }
 
 class BoardScreenState extends ConsumerState<BoardScreen> {
@@ -237,6 +243,50 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
 
   @visibleForTesting
   BoardStageGate get stageGate => _gate;
+
+  /// RE532: the board's main-frame load failed in transport (offline, server
+  /// unreachable) — never an HTTP status, which is the dead-board path. The
+  /// webview is left blank, so the tab shows `Couldn't load the board` with
+  /// Retry, and reloads by itself when revealed or when an offline session
+  /// re-verifies.
+  bool _loadFailed = false;
+
+  @visibleForTesting
+  bool get loadFailed => _loadFailed;
+
+  /// How many times a failed board load was reloaded — the test seam for the
+  /// stubbed body, which has no webview to load.
+  @visibleForTesting
+  int reloads = 0;
+
+  /// Records a failed main-frame load (the webview's `onReceivedError`).
+  @visibleForTesting
+  void mainFrameFailed() {
+    if (!mounted || _loadFailed) return;
+    setState(() => _loadFailed = true);
+  }
+
+  /// Loads the board afresh after a failed load — `loadUrl`, not `reload()`:
+  /// after a failed first load there may be no page to reload. An offline
+  /// session re-verifies too (a no-op once it is live).
+  void _reloadBoard() {
+    if (!mounted) return;
+    setState(() => _loadFailed = false);
+    reloads++;
+    unawaited(ref.read(authProvider.notifier).reverify());
+    final controller = _controller;
+    final slug = ref.read(currentBoardProvider).slug;
+    if (controller == null || slug == null) return;
+    unawaited(
+      controller.loadUrl(
+        urlRequest: URLRequest(
+          url: WebUri(
+            BoardScreen.boardUrl(slug: slug, stageId: _gate.stageToShow),
+          ),
+        ),
+      ),
+    );
+  }
 
   // Subscribed here, not initState: GoRouter.of needs an inherited lookup.
   // maybeOf, because the bare-widget tests pump this screen with no router.
@@ -262,9 +312,16 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
   void _onRouteChanged() {
     final router = _router;
     if (router == null || !mounted) return;
+    final wasVisible = _gate.visible;
     final stageId = _gate.setVisible(
       BoardScreen.isOnTop(router.routerDelegate.currentConfiguration),
     );
+    // RE532: a board whose load failed (a restore under a card, offline) is
+    // blank — revealing it loads it again, on the stage the gate would show.
+    if (!wasVisible && _gate.visible && _loadFailed) {
+      _reloadBoard();
+      return;
+    }
     if (stageId == null) return;
     shownStages.add(stageId);
     // After the frame that puts the board back on screen, so the page has its
@@ -293,6 +350,11 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
           context.mounted) {
         context.go(AppTab.board.path);
       }
+    });
+    // RE532: an offline session that re-verifies (the server is back) reloads
+    // a board that failed to load while it was unreachable.
+    ref.listen(authProvider.select((s) => s.offline), (prev, next) {
+      if (prev == true && !next && _loadFailed) _reloadBoard();
     });
     final builder = widget.bodyBuilder;
 
@@ -370,6 +432,16 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
             },
           );
         },
+        // RE532: a transport failure (offline, unreachable) leaves the page
+        // blank — record it so the tab offers Retry and reloads when revealed.
+        onReceivedError: (_, request, error) {
+          if (CardScreen.failsLoad(
+            isForMainFrame: request.isForMainFrame,
+            type: error.type,
+          )) {
+            mainFrameFailed();
+          }
+        },
         onReceivedHttpError: (controller, request, errorResponse) {
           final status = errorResponse.statusCode ?? 0;
           final deadBoard =
@@ -385,6 +457,76 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
       );
     }
 
-    return Scaffold(body: body);
+    return Scaffold(
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          body,
+          if (_loadFailed) _BoardLoadError(onRetry: _reloadBoard),
+        ],
+      ),
+    );
+  }
+}
+
+/// `Couldn't load the board` (RE532): the board's load failed in transport.
+/// Opaque over the blank webview, with Retry — the card's error state, minus
+/// Back to board (this is the board).
+class _BoardLoadError extends StatelessWidget {
+  const _BoardLoadError({required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return ColoredBox(
+      key: const Key('board_load_error'),
+      color: scheme.surface,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 12,
+            children: [
+              const Icon(
+                Icons.warning_amber_rounded,
+                size: 30,
+                color: RelayTheme.relayBlocked,
+              ),
+              Text(
+                "Couldn't load the board",
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurface,
+                ),
+              ),
+              Text(
+                'Check your connection and try again.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: scheme.onSurface.withValues(alpha: 0.65),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: FilledButton(
+                  key: const Key('board_load_retry'),
+                  onPressed: onRetry,
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  child: const Text('Retry'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

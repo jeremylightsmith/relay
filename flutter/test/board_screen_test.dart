@@ -8,6 +8,7 @@ import 'package:go_router/go_router.dart';
 import 'package:relay_mobile/api/api_client.dart';
 import 'package:relay_mobile/app/router.dart';
 import 'package:relay_mobile/app/tabs.dart';
+import 'package:relay_mobile/features/auth/auth_controller.dart';
 import 'package:relay_mobile/features/board/board_prefs.dart';
 import 'package:relay_mobile/features/board/board_screen.dart';
 import 'package:relay_mobile/features/board/last_place.dart';
@@ -17,6 +18,7 @@ import 'package:relay_mobile/features/card/card_screen.dart';
 import 'package:relay_mobile/features/needs_you/feed_repository.dart';
 
 import 'needs_you_screen_test.dart' show FakeFeedRepository;
+import 'support/fake_auth.dart';
 import 'support/fake_boards.dart';
 
 void main() {
@@ -148,6 +150,7 @@ void main() {
     Future<GoRouter> pumpRouter(
       WidgetTester tester, {
       WidgetBuilder? boardBody,
+      AuthController Function()? auth,
     }) async {
       final router = buildRouter(
         boardBodyBuilder:
@@ -165,6 +168,12 @@ void main() {
             feedRepositoryProvider.overrideWithValue(FakeFeedRepository()),
             lastPlaceStoreProvider.overrideWithValue(InMemoryLastPlaceStore()),
             authTokenProvider.overrideWithValue('relayu_test'),
+            authProvider.overrideWith(
+              auth ??
+                  () => FakeAuthController(
+                    const AuthState(status: AuthStatus.signedIn),
+                  ),
+            ),
           ],
           child: MaterialApp.router(routerConfig: router),
         ),
@@ -267,6 +276,98 @@ void main() {
         expect(card.backLabel, 'Board');
       },
     );
+
+    // RE532 acceptance: an offline restore failed the board's load under the
+    // card; Back to board then showed a solid white tab.
+    testWidgets(
+      'a board that failed to load under a card reloads when revealed',
+      (tester) async {
+        final router = await pumpRouter(tester);
+        router.go('/board?stage=12');
+        await tester.pumpAndSettle();
+        final state = boardState(tester);
+        unawaited(
+          router.push(
+            BoardScreen.cardPathForTap({'ref': 'MA3', 'board': 'relay'})!,
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        state.mainFrameFailed();
+        await tester.pump();
+        expect(state.reloads, 0, reason: 'not while a card covers it');
+
+        router.pop();
+        await tester.pumpAndSettle();
+
+        expect(state.reloads, 1);
+        expect(state.loadFailed, isFalse);
+        expect(find.byKey(const Key('board_load_error')), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'a board opened offline says it could not load, and Retry reloads it',
+      (tester) async {
+        final auth = FakeAuthController(
+          const AuthState(status: AuthStatus.signedIn, offline: true),
+        );
+        final router = await pumpRouter(tester, auth: () => auth);
+        router.go('/board');
+        await tester.pumpAndSettle();
+        final state = boardState(tester);
+
+        state.mainFrameFailed();
+        await tester.pump();
+        expect(find.byKey(const Key('board_load_error')), findsOneWidget);
+        expect(find.text("Couldn't load the board"), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('board_load_retry')));
+        await tester.pump();
+
+        expect(state.reloads, 1);
+        expect(auth.reverifyCalls, 1, reason: 'Retry re-verifies the session');
+        expect(find.byKey(const Key('board_load_error')), findsNothing);
+      },
+    );
+
+    testWidgets('an offline session that re-verifies reloads a failed board', (
+      tester,
+    ) async {
+      final auth = ScriptedAuthController();
+      final router = await pumpRouter(tester, auth: () => auth);
+      router.go('/board');
+      await tester.pumpAndSettle();
+      final state = boardState(tester);
+      auth.resolve(const AuthState(status: AuthStatus.signedIn, offline: true));
+      await tester.pump();
+
+      state.mainFrameFailed();
+      await tester.pump();
+      expect(state.reloads, 0);
+
+      auth.resolve(const AuthState(status: AuthStatus.signedIn));
+      await tester.pump();
+
+      expect(state.reloads, 1);
+      expect(state.loadFailed, isFalse);
+    });
+
+    testWidgets('a healthy board is not reloaded on reveal', (tester) async {
+      final router = await pumpRouter(tester);
+      router.go('/board');
+      await tester.pumpAndSettle();
+      final state = boardState(tester);
+      unawaited(
+        router.push(
+          BoardScreen.cardPathForTap({'ref': 'MA3', 'board': 'relay'})!,
+        ),
+      );
+      await tester.pumpAndSettle();
+      router.pop();
+      await tester.pumpAndSettle();
+      expect(state.reloads, 0);
+    });
 
     testWidgets('a non-integer or missing stage is null', (tester) async {
       final router = await pumpRouter(tester);

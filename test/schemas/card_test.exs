@@ -152,6 +152,15 @@ defmodule Schemas.CardTest do
     end
   end
 
+  describe "nav_kind/1" do
+    test "maps the card-tap kinds; any other status has none" do
+      assert Card.nav_kind(%Card{status: :in_review}) == "in_review"
+      assert Card.nav_kind(%Card{status: :needs_input}) == "needs_input"
+      assert Card.nav_kind(%Card{status: :failed}) == "failed"
+      assert Card.nav_kind(%Card{status: :working}) == nil
+    end
+  end
+
   describe "awaiting_human_statuses/0 and needs_you_statuses/0" do
     test "awaiting_human_statuses/0 is exactly needs_input and in_review, all real statuses" do
       assert Card.awaiting_human_statuses() == [:needs_input, :in_review]

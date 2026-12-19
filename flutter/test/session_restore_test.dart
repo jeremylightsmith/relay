@@ -17,12 +17,13 @@ import 'package:relay_mobile/features/push/push_service.dart';
 
 import 'support/fake_push_platform.dart';
 import 'support/stub_adapter.dart';
+import 'support/switchable_adapter.dart';
 
 const _user = {'id': 1, 'name': 'Dana', 'email': 'dana@acme.co'};
 
 ProviderContainer containerWith({
   required SessionStore store,
-  required StubAdapter adapter,
+  required HttpClientAdapter adapter,
   BoardPrefs? boardPrefs,
   LastPlaceStore? lastPlace,
   PushPlatform? pushPlatform,
@@ -129,7 +130,7 @@ void main() {
   });
 
   test(
-    'a network error signs out but KEEPS the cookie for the next launch',
+    'a network error keeps the cookie and stays signed in, unverified (RE532)',
     () async {
       final store = InMemorySessionStore('good-cookie');
       final adapter = StubAdapter(failure: const SocketException('offline'));
@@ -137,7 +138,13 @@ void main() {
 
       final state = await restore(container);
 
-      expect(state.status, AuthStatus.signedOut);
+      expect(
+        state.status,
+        AuthStatus.signedIn,
+        reason: 'the launch must still reach the remembered card, not Welcome',
+      );
+      expect(state.offline, isTrue);
+      expect(state.token, isNull);
       expect(
         store.value,
         'good-cookie',
@@ -145,6 +152,84 @@ void main() {
       );
     },
   );
+
+  group('reverify after an offline restore (RE532)', () {
+    test('the server back and saying yes: signed in, with a token', () async {
+      final store = InMemorySessionStore('good-cookie');
+      final adapter = SwitchableAdapter()
+        ..failure = const SocketException('offline');
+      final container = containerWith(store: store, adapter: adapter);
+      await restore(container);
+
+      adapter
+        ..failure = null
+        ..body = {'success': true, 'user': _user, 'token': 'relayu_fresh'};
+      await Future.wait([
+        container.read(authProvider.notifier).reverify(),
+        container.read(authProvider.notifier).reverify(),
+      ]);
+
+      final state = container.read(authProvider);
+      expect(state.status, AuthStatus.signedIn);
+      expect(state.offline, isFalse);
+      expect(state.token, 'relayu_fresh');
+      expect(state.email, 'dana@acme.co');
+      expect(
+        adapter.requests.length,
+        2,
+        reason: 'concurrent reverifies share one /me round-trip',
+      );
+    });
+
+    test(
+      'the server back and rejecting it: signed out, cookie cleared',
+      () async {
+        final store = InMemorySessionStore('stale-cookie');
+        final adapter = SwitchableAdapter()
+          ..failure = const SocketException('offline');
+        final container = containerWith(store: store, adapter: adapter);
+        await restore(container);
+
+        adapter
+          ..failure = null
+          ..statusCode = 401
+          ..body = {'success': false, 'error': 'Not signed in'};
+        await container.read(authProvider.notifier).reverify();
+
+        final state = container.read(authProvider);
+        expect(state.status, AuthStatus.signedOut);
+        expect(state.offline, isFalse);
+        expect(store.value, isNull);
+      },
+    );
+
+    test('still unreachable: stays signed in, unverified', () async {
+      final store = InMemorySessionStore('good-cookie');
+      final adapter = SwitchableAdapter()
+        ..failure = const SocketException('offline');
+      final container = containerWith(store: store, adapter: adapter);
+      await restore(container);
+
+      await container.read(authProvider.notifier).reverify();
+
+      final state = container.read(authProvider);
+      expect(state.status, AuthStatus.signedIn);
+      expect(state.offline, isTrue);
+      expect(store.value, 'good-cookie');
+    });
+
+    test('a verified session never re-asks', () async {
+      final store = InMemorySessionStore('good-cookie');
+      final adapter = SwitchableAdapter()
+        ..body = {'success': true, 'user': _user, 'token': 't'};
+      final container = containerWith(store: store, adapter: adapter);
+      await restore(container);
+
+      await container.read(authProvider.notifier).reverify();
+
+      expect(adapter.requests.length, 1);
+    });
+  });
 
   test('an empty store signs out without calling /me', () async {
     final store = InMemorySessionStore();

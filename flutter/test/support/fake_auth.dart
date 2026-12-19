@@ -20,8 +20,16 @@ class FakeAuthController extends AuthController {
   /// RE509: the post-deletion sign-out, counted apart from [signOutCalls].
   int deletedSignOutCalls = 0;
 
+  /// RE532: re-verify requests (card Retry, a tokenless API call).
+  int reverifyCalls = 0;
+
   @override
   AuthState build() => initial;
+
+  @override
+  Future<void> reverify() async {
+    reverifyCalls++;
+  }
 
   @override
   Future<void> signInWithGoogle() async {

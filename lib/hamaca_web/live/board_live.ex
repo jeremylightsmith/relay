@@ -5028,7 +5028,9 @@ defmodule HamacaWeb.BoardLive do
   #
   # RLY-234 — also carries `cards`: the tapped card's stage column, ordered
   # exactly as the board renders it (Cards.stage_column/2), each entry with
-  # its own `kind`. This `cards` key is the wire contract the native shell
+  # its own `kind`. Both come from the one mapping, Cards.nav_column/2 +
+  # Schemas.Card.nav_kind/1, which GET /api/all/cards/:ref's `column` also
+  # reads (RE532). This `cards` key is the wire contract the native shell
   # reads (board_screen.dart navContextForTap → payload['cards']); keep the
   # two in lockstep. Native swipe (CardScreen) computes prev/next from this
   # list locally, with no per-swipe network round trip.
@@ -5040,25 +5042,14 @@ defmodule HamacaWeb.BoardLive do
         push_event(socket, "card-tap", %{
           ref: ref,
           board: board.slug,
-          kind: card_tap_kind(card),
-          cards: tapped_column(board, card)
+          kind: Card.nav_kind(card),
+          cards: Cards.nav_column(board, card)
         })
 
       nil ->
         socket
     end
   end
-
-  defp tapped_column(board, %Card{stage_id: stage_id}) do
-    board
-    |> Cards.stage_column(stage_id)
-    |> Enum.map(&%{ref: Cards.ref(board, &1), kind: card_tap_kind(&1)})
-  end
-
-  defp card_tap_kind(%Card{status: :in_review}), do: "in_review"
-  defp card_tap_kind(%Card{status: :needs_input}), do: "needs_input"
-  defp card_tap_kind(%Card{status: :failed}), do: "failed"
-  defp card_tap_kind(%Card{}), do: nil
 
   defp find_stage(socket, stage_id) do
     find_stage_by_id(socket, String.to_integer(stage_id))

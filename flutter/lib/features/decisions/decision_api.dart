@@ -12,6 +12,15 @@ class DecisionOk extends DecisionResult {
   const DecisionOk(this.card);
 
   final Map<String, dynamic> card;
+
+  /// The decided card's new stage display name (RE532), from the response's
+  /// `data.stage_name` — null when absent, blank or not a String.
+  String? get stageName {
+    final data = card['data'];
+    if (data is! Map) return null;
+    final name = data['stage_name'];
+    return name is String && name.isNotEmpty ? name : null;
+  }
 }
 
 /// The server (or the network) refused. [code] is one of F4's FallbackController

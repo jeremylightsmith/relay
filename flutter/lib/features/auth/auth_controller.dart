@@ -50,6 +50,7 @@ class AuthState {
     this.method,
     this.feedbackUrl,
     this.billing,
+    this.offline = false,
   });
 
   final AuthStatus status;
@@ -80,6 +81,15 @@ class AuthState {
   /// Set only on the two success paths and, like [feedbackUrl], **not**
   /// persisted: a restored launch gets it from /me.
   final PlanStatus? billing;
+
+  /// RE532: signed in on a stored session the launch could not verify, because
+  /// `/api/auth/native/me` was unreachable (no answer at all, not a rejection).
+  /// The router treats it as [signedIn], so a cold launch still reaches the
+  /// remembered card — which then says `Couldn't open REF` instead of bouncing
+  /// to Welcome. There is no [token] yet: [AuthController.reverify] fetches one
+  /// once the server is back (card Retry, and any `/api/all` call made without
+  /// a token), and signs out if the server then rejects the session.
+  final bool offline;
 
   bool get signedIn => status == AuthStatus.signedIn;
   bool get signingIn => status == AuthStatus.signingIn;
@@ -130,8 +140,33 @@ class AuthController extends Notifier<AuthState> {
     await _jar.saveFromResponse(Uri.parse(AppConfig.baseUrl), [cookie]);
     await _injectSessionIntoWebviews([cookie]);
 
+    await _verify();
+  }
+
+  /// The in-flight [reverify], shared so concurrent callers (Retry, the review
+  /// bar, a feed load) make one `/me` round-trip between them.
+  Future<void>? _reverifying;
+
+  /// RE532: re-run the launch's session verify for an [AuthState.offline]
+  /// session — a no-op otherwise. Lands signedIn with a token when `/me` says
+  /// yes, signs out when it says no, and stays offline when it still can't be
+  /// reached.
+  Future<void> reverify() {
+    if (!state.offline) return Future<void>.value();
+    return _reverifying ??= _verify().whenComplete(() => _reverifying = null);
+  }
+
+  /// Whether a verify's answer still applies: launch is still restoring, or
+  /// the session is still the unverified one [reverify] asked about.
+  bool get _awaitingVerify => state.restoring || state.offline;
+
+  /// Ask `/api/auth/native/me` whether the session in the jar is live.
+  Future<void> _verify() async {
     try {
       final resp = await _dio.get('/api/auth/native/me');
+      // The user moved on meanwhile (signed out, signed in afresh): the
+      // answer is about a session that is no longer the question.
+      if (!_awaitingVerify) return;
       final ok =
           resp.statusCode == 200 &&
           (resp.data is Map) &&
@@ -160,9 +195,12 @@ class AuthController extends Notifier<AuthState> {
       ref.invalidate(currentBoardProvider);
     } catch (e) {
       // We couldn't ask. Keep the cookie — a flaky network must not sign the user
-      // out for good; the next launch retries.
+      // out — and stay signed in, unverified (RE532): the launch still reaches
+      // the remembered card, which says it couldn't open rather than showing
+      // Welcome. reverify() asks again once the server is back.
       debugPrint('[auth] session verify failed: $e');
-      state = const AuthState(status: AuthStatus.signedOut);
+      if (!_awaitingVerify) return;
+      state = const AuthState(status: AuthStatus.signedIn, offline: true);
     }
   }
 

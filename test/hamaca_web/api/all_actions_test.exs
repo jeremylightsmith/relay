@@ -5,6 +5,7 @@ defmodule HamacaWeb.Api.AllActionsTest do
   alias Hamaca.Activity
   alias Hamaca.Boards
   alias Hamaca.Cards
+  alias HamacaWeb.Api.CardJSON
 
   setup %{conn: conn} do
     user = insert(:user)
@@ -88,6 +89,47 @@ defmodule HamacaWeb.Api.AllActionsTest do
 
     rejected = Enum.find(Activity.list_timeline(%Schemas.Card{id: card.id}), &(Map.get(&1, :type) == :rejected))
     assert rejected.actor_type == :user
+  end
+
+  # The display_name `GET /api/board` serves for `stage_id` (its `stages` go through CardJSON.stage/3).
+  defp board_display_name(board, stage_id) do
+    stages = Boards.list_stages(board)
+    stage = Enum.find(stages, &(&1.id == stage_id))
+    CardJSON.stage(stage, stages, MapSet.new()).display_name
+  end
+
+  describe "stage_name on the decision responses (RE532)" do
+    test "approve carries the display name of the stage the card moved to", %{conn: conn, user: user} do
+      {board, _code, review} = board_with_review(user)
+      card = insert(:card, stage: review, status: :in_review)
+
+      body =
+        conn
+        |> post(~p"/api/all/cards/#{Cards.ref(board, card)}/approve")
+        |> json_response(200)
+        |> Map.fetch!("data")
+
+      moved_to = Cards.get_card_by_ref(board, Cards.ref(board, card)).stage_id
+
+      assert body["stage_name"] == "Done"
+      assert body["stage_name"] == board_display_name(board, moved_to)
+      refute body["stage_name"] == board_display_name(board, review.id)
+    end
+
+    test "reject carries the display name of the stage the card was sent back to", %{conn: conn, user: user} do
+      {board, code, review} = board_with_review(user)
+      card = insert(:card, stage: review, status: :in_review)
+
+      body =
+        conn
+        |> post(~p"/api/all/cards/#{Cards.ref(board, card)}/reject", %{"note" => "fix it"})
+        |> json_response(200)
+        |> Map.fetch!("data")
+
+      assert body["stage_name"] == "Code"
+      assert body["stage_name"] == board_display_name(board, code.id)
+      refute body["stage_name"] == board_display_name(board, review.id)
+    end
   end
 
   test "reject without a note is 422 missing_note", %{conn: conn, user: user} do

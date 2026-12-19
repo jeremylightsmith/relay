@@ -8,6 +8,7 @@ import '../../api/api_client.dart';
 import '../boards/board_switcher.dart';
 import '../boards/boards_controller.dart';
 import '../card/card_nav_context.dart';
+import '../card/card_screen.dart';
 import '../decisions/review_queue.dart';
 import 'feed_controller.dart';
 import 'models/feed_row.dart';
@@ -104,28 +105,27 @@ class _NeedsYouScreenState extends ConsumerState<NeedsYouScreen>
   /// screen, an in_review row the card host (carrying `kind` so it picks its
   /// bottom bar).
   ///
-  /// RLY-88: the tap is also where the review queue is snapshotted — the rows
-  /// the human can see are exactly the queue they will clear, in that order.
+  /// RLY-88 / RE532: the rows the human can see are exactly the walk they will
+  /// clear, in that order — handed to the card as its ‹ › context, which the card
+  /// host seeds the review queue from (one list, not two).
   /// RLY-128: no post-pop refresh here — the focus listener covers the way
-  /// back (and a queue-walk exit via `router.go` never completed this
-  /// method's awaited push anyway), and D2's per-decision reconcile already
-  /// updated the feed.
+  /// back, and D2's per-decision reconcile already updated the feed.
   void _openCard(FeedRow row) {
     final rows = ref.read(scopedFeedProvider).value?.rows ?? const <FeedRow>[];
-    ref.read(reviewQueueProvider.notifier).enter(rows: rows, atRef: row.ref);
     final navContext = CardNavContext.seed(
-      items: rows
-          .map(
-            (r) =>
-                CardNavItem(ref: r.ref, boardSlug: r.board.slug, kind: r.kind),
-          )
-          .toList(growable: false),
+      items: rows.map(_navItem).toList(growable: false),
       currentRef: row.ref,
     );
     unawaited(
-      context.push(routeFor(QueueItem.fromRow(row)), extra: navContext),
+      context.push(
+        routeFor(_navItem(row), backLabel: CardScreen.backFromNeedsYou),
+        extra: navContext,
+      ),
     );
   }
+
+  static CardNavItem _navItem(FeedRow r) =>
+      CardNavItem(ref: r.ref, boardSlug: r.board.slug, kind: r.kind);
 
   @override
   Widget build(BuildContext context) {

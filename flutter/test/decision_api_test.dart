@@ -99,4 +99,31 @@ void main() {
 
     expect((result as DecisionFailed).code, 'network');
   });
+
+  group('DecisionOk.stageName (RE532)', () {
+    test('reads data.stage_name', () {
+      expect(
+        const DecisionOk({
+          'data': {'stage_name': 'Plan'},
+        }).stageName,
+        'Plan',
+      );
+    });
+
+    test('is null when absent, blank or not a String', () {
+      expect(const DecisionOk({}).stageName, isNull);
+      expect(
+        const DecisionOk({
+          'data': {'stage_name': ''},
+        }).stageName,
+        isNull,
+      );
+      expect(
+        const DecisionOk({
+          'data': {'stage_name': 3},
+        }).stageName,
+        isNull,
+      );
+    });
+  });
 }

@@ -29,14 +29,27 @@ class MissingTokenException extends ApiException {
 /// Attaches `Authorization: Bearer <token>` when a token exists, and omits the
 /// header entirely when it does not. Reads the token per-request via [tokenReader]
 /// so a token arriving after client construction is picked up without a rebuild.
+///
+/// With no token, [obtainToken] (when given) runs first and the token is read
+/// again — RE532: a launch that couldn't reach the server holds a session with
+/// no token yet, and this is how it gets one once the server is back.
 class BearerInterceptor extends Interceptor {
-  BearerInterceptor(this.tokenReader);
+  BearerInterceptor(this.tokenReader, {this.obtainToken});
 
   final String? Function() tokenReader;
+  final Future<void> Function()? obtainToken;
 
   @override
-  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
-    final token = tokenReader();
+  Future<void> onRequest(
+    RequestOptions options,
+    RequestInterceptorHandler handler,
+  ) async {
+    var token = tokenReader();
+    final obtain = obtainToken;
+    if ((token == null || token.isEmpty) && obtain != null) {
+      await obtain();
+      token = tokenReader();
+    }
     if (token != null && token.isNotEmpty) {
       options.headers['Authorization'] = 'Bearer $token';
     }
@@ -63,6 +76,7 @@ class ApiResponse {
 class ApiClient {
   ApiClient({
     required String? Function() tokenReader,
+    Future<void> Function()? obtainToken,
     Dio? dio,
     String? baseUrl,
   }) : _dio =
@@ -74,7 +88,9 @@ class ApiClient {
                validateStatus: (s) => s != null && s < 500,
              ),
            ) {
-    _dio.interceptors.add(BearerInterceptor(tokenReader));
+    _dio.interceptors.add(
+      BearerInterceptor(tokenReader, obtainToken: obtainToken),
+    );
   }
 
   final Dio _dio;
@@ -147,5 +163,10 @@ final authTokenProvider = Provider<String?>(
 );
 
 final apiClientProvider = Provider<ApiClient>(
-  (ref) => ApiClient(tokenReader: () => ref.read(authTokenProvider)),
+  (ref) => ApiClient(
+    tokenReader: () => ref.read(authTokenProvider),
+    // RE532: an offline-restored session re-verifies (and gets its token)
+    // on the first /api/all call made once the server is back.
+    obtainToken: () => ref.read(authProvider.notifier).reverify(),
+  ),
 );

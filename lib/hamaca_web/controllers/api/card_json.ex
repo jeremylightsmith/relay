@@ -11,6 +11,10 @@ defmodule HamacaWeb.Api.CardJSON do
   list) drives the derived `done`/`needs_you` facts, and `archived_at` the `archived` flag.
   `ai_stage_ids` is the board's `Hamaca.Flows.ai_stage_ids/1`, loaded once per render by the
   caller — never per card. Heavy acceptance_criteria/plan/spec live on show/1.
+
+  `stage_name` (RE532) is the display name of the card's stage, found in `stages` (no query) and
+  resolved like `stage/3`'s `display_name` — `"Plan"`, or `"Plan · Review"` for a sub-lane —
+  and `nil` when the stage isn't in `stages`. The app's decision snackbar names it.
   """
   def data(board, card, stages, ai_stage_ids) do
     %{
@@ -28,6 +32,7 @@ defmodule HamacaWeb.Api.CardJSON do
       branch: card.branch,
       pr_url: card.pr_url,
       stage_id: card.stage_id,
+      stage_name: stage_name(card.stage_id, stages),
       sub_task_progress: Cards.sub_task_progress(card),
       owners: Enum.map(card.owners, &owner/1),
       active_owner: Cards.active_owner_type(card),
@@ -61,6 +66,13 @@ defmodule HamacaWeb.Api.CardJSON do
     }
   end
 
+  defp stage_name(stage_id, stages) do
+    case Enum.find(stages, &(&1.id == stage_id)) do
+      nil -> nil
+      stage -> display_name(stage, stages)
+    end
+  end
+
   defp display_name(%Schemas.Stage{parent_id: nil} = stage, _stages), do: stage.name
 
   defp display_name(%Schemas.Stage{parent_id: parent_id} = stage, stages) do
@@ -75,9 +87,18 @@ defmodule HamacaWeb.Api.CardJSON do
     %{data: Enum.map(cards, &data(board, &1, stages, ai_stage_ids))}
   end
 
-  @doc "The light single-card shape (RLY-98): data/4 alone, none of show/1's heavy fields."
-  def summary(%{board: board, card: card, stages: stages}) do
-    %{data: data(board, card, stages, Flows.ai_stage_ids(board))}
+  @doc """
+  The light single-card shape (RLY-98): data/4 alone, none of show/1's heavy fields. With a
+  `column` assign (`GET /api/all/cards/:ref`, RE532) it also carries `column`, the card's stage
+  column from `Hamaca.Cards.nav_column/2`; without one the key is omitted, not `nil`.
+  """
+  def summary(%{board: board, card: card, stages: stages} = assigns) do
+    data = data(board, card, stages, Flows.ai_stage_ids(board))
+
+    case assigns do
+      %{column: column} -> %{data: Map.put(data, :column, column)}
+      _no_column -> %{data: data}
+    end
   end
 
   def show(%{board: board, card: card, stages: stages, timeline: timeline}) do
