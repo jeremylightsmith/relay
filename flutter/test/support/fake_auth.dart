@@ -23,6 +23,13 @@ class FakeAuthController extends AuthController {
   /// RE532: re-verify requests (card Retry, a tokenless API call).
   int reverifyCalls = 0;
 
+  /// RE511: email sign-ins, as typed.
+  final List<({String email, String password})> emailSignInCalls = [];
+
+  /// What the next email sign-in answers (null = success); unset succeeds.
+  /// The fake leaves [state] alone: the sheet's in-flight state is local.
+  Future<String?> Function()? emailSignInReply;
+
   @override
   AuthState build() => initial;
 
@@ -39,6 +46,12 @@ class FakeAuthController extends AuthController {
   @override
   Future<void> signInWithApple() async {
     appleSignInCalls++;
+  }
+
+  @override
+  Future<String?> signInWithEmail(String email, String password) {
+    emailSignInCalls.add((email: email, password: password));
+    return emailSignInReply?.call() ?? Future.value(null);
   }
 
   @override

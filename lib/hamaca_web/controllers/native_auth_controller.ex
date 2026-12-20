@@ -6,6 +6,10 @@ defmodule HamacaWeb.NativeAuthController do
   so it is unauthenticated (runs under the `:native_auth` pipeline, which fetches
   the session so the cookie can be written).
 
+  `demo/2` (RE511) is the review-only email sign-in: one env-allowlisted account
+  (`Hamaca.DemoAccount`) so App Review can reach the app's main features. It ends in the same
+  `sign_in/3` tail, and is 404 when the server has no demo login configured.
+
   A suspended account (RE510) gets `403 {"success": false, "error": "account_suspended",
   "message": …}` from sign-in and from `me/2`: no bearer is minted and no cookie is written.
   """
@@ -16,6 +20,7 @@ defmodule HamacaWeb.NativeAuthController do
   alias Hamaca.Accounts.AppleTokenValidator
   alias Hamaca.Accounts.GoogleTokenValidator
   alias Hamaca.Billing
+  alias Hamaca.DemoAccount
   alias HamacaWeb.Auth
   alias HamacaWeb.Feedback
   alias Schemas.User
@@ -24,11 +29,7 @@ defmodule HamacaWeb.NativeAuthController do
     sign_in(conn, GoogleTokenValidator.validate_token(id_token), [])
   end
 
-  def google(conn, _params) do
-    conn
-    |> put_status(:bad_request)
-    |> json(%{success: false, error: "Missing id_token parameter"})
-  end
+  def google(conn, _params), do: error(conn, :bad_request, "Missing id_token parameter")
 
   @doc """
   Sign in with Apple (RE106). Takes the identity token and the **raw** nonce whose
@@ -43,10 +44,35 @@ defmodule HamacaWeb.NativeAuthController do
     )
   end
 
-  def apple(conn, _params) do
+  def apple(conn, _params), do: error(conn, :bad_request, "Missing identity_token parameter")
+
+  @doc """
+  The App Review email sign-in (RE511). Checks run in a fixed order: unconfigured → 404 for
+  every request shape, then missing/non-string params → 400, then the constant-time compare →
+  one 401 body that never names the wrong field, or the shared `sign_in/3` tail on a match.
+  """
+  def demo(conn, params) do
+    case DemoAccount.credentials(conn.assigns) do
+      nil -> error(conn, :not_found, "Not found")
+      configured -> demo_sign_in(conn, params, configured)
+    end
+  end
+
+  defp demo_sign_in(conn, %{"email" => email, "password" => password}, configured)
+       when is_binary(email) and is_binary(password) do
+    if DemoAccount.valid_credentials?(email, password, configured) do
+      sign_in(conn, {:ok, DemoAccount.claims(email)}, [])
+    else
+      error(conn, :unauthorized, "Invalid credentials")
+    end
+  end
+
+  defp demo_sign_in(conn, _params, _configured), do: error(conn, :bad_request, "Missing email or password")
+
+  defp error(conn, status, message) do
     conn
-    |> put_status(:bad_request)
-    |> json(%{success: false, error: "Missing identity_token parameter"})
+    |> put_status(status)
+    |> json(%{success: false, error: message})
   end
 
   # The post-validation tail shared by every provider, so their responses cannot drift.

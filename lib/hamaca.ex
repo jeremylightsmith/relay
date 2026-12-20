@@ -34,6 +34,7 @@ defmodule Hamaca do
       Cards.DoneWeeks,
       Config,
       Connections,
+      DemoAccount,
       Events,
       Examples,
       Flows,

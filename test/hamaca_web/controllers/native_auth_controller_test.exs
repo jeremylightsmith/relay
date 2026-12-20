@@ -1,11 +1,13 @@
 defmodule HamacaWeb.NativeAuthControllerTest do
   use HamacaWeb.ConnCase, async: true
 
+  import Ecto.Query, only: [from: 2]
   import Hamaca.AppleTokenFixtures
 
   # Bad-token cases log `[error] Google tokeninfo failed` on purpose; capture it (shown only on
   # failure) so it doesn't clutter the suite output.
   alias Hamaca.Accounts.GoogleTokenValidator
+  alias Hamaca.DemoAccount
   alias Hamaca.Repo
   alias Schemas.Membership
   alias Schemas.User
@@ -560,6 +562,98 @@ defmodule HamacaWeb.NativeAuthControllerTest do
 
       assert json_response(conn, 403) == suspended_body()
       refute Repo.get_by(Schemas.UserApiToken, user_id: user.id)
+    end
+  end
+
+  describe "POST /api/auth/native/demo" do
+    @demo_login [email: "review@example.com", password: "correct-horse"]
+    @not_found %{"success" => false, "error" => "Not found"}
+    @missing %{"success" => false, "error" => "Missing email or password"}
+    @invalid %{"success" => false, "error" => "Invalid credentials"}
+    @right %{email: "review@example.com", password: "correct-horse"}
+
+    defp demo_conn(conn \\ build_conn()), do: assign(conn, :demo_login, @demo_login)
+
+    test "is 404 when the server has no demo login configured", %{conn: conn} do
+      conn = post(conn, ~p"/api/auth/native/demo", @right)
+
+      assert json_response(conn, 404) == @not_found
+      refute Repo.get_by(User, email: "review@example.com")
+    end
+
+    test "is 404 for every request shape when the demo login is nil or blank" do
+      for demo_login <- [nil, [email: "review@example.com", password: "  "]],
+          params <- [%{}, @right] do
+        conn = build_conn() |> assign(:demo_login, demo_login) |> post(~p"/api/auth/native/demo", params)
+
+        assert json_response(conn, 404) == @not_found
+      end
+    end
+
+    test "is 400 when email or password is missing or not a string" do
+      for params <- [
+            %{},
+            %{email: "review@example.com"},
+            %{password: "correct-horse"},
+            %{email: ["x"], password: "correct-horse"}
+          ] do
+        conn = post(demo_conn(), ~p"/api/auth/native/demo", params)
+
+        assert json_response(conn, 400) == @missing
+      end
+    end
+
+    test "a wrong password is 401, sets no cookie and creates no user" do
+      conn = post(demo_conn(), ~p"/api/auth/native/demo", %{email: "review@example.com", password: "wrong"})
+
+      assert json_response(conn, 401) == @invalid
+      refute Map.has_key?(conn.resp_cookies, "_hamaca_key")
+      refute Repo.get_by(User, email: "review@example.com")
+    end
+
+    test "a wrong email gets the identical 401 body" do
+      conn = post(demo_conn(), ~p"/api/auth/native/demo", %{email: "other@example.com", password: "correct-horse"})
+
+      assert json_response(conn, 401) == @invalid
+      refute Repo.get_by(User, email: "other@example.com")
+    end
+
+    test "the right credentials sign in like Apple and Google, with the email normalized" do
+      conn =
+        post(demo_conn(), ~p"/api/auth/native/demo", %{email: " Review@Example.com ", password: "correct-horse"})
+
+      body = json_response(conn, 200)
+      claims = DemoAccount.claims("review@example.com")
+      user = Repo.get_by!(User, provider_uid: claims.provider_uid)
+
+      assert body |> Map.keys() |> Enum.sort() == ["billing", "feedback_url", "success", "token", "user"]
+      assert body["success"] == true
+      assert body["user"]["id"] == user.id
+      assert body["user"]["email"] == "review@example.com"
+      assert body["user"]["name"] == claims.name
+      assert String.starts_with?(body["token"], "relayu_")
+      assert Map.has_key?(conn.resp_cookies, "_hamaca_key")
+      assert get_session(conn, :user_id) == user.id
+      assert user.provider == User.demo_provider()
+    end
+
+    test "signing in twice reuses the one demo user" do
+      first = demo_conn() |> post(~p"/api/auth/native/demo", @right) |> json_response(200)
+      second = demo_conn() |> post(~p"/api/auth/native/demo", @right) |> json_response(200)
+
+      assert first["user"]["id"] == second["user"]["id"]
+      assert Repo.aggregate(from(u in User, where: u.email == "review@example.com"), :count) == 1
+    end
+
+    test "the returned bearer authenticates the /api/all scope" do
+      %{"token" => token} = demo_conn() |> post(~p"/api/auth/native/demo", @right) |> json_response(200)
+
+      authed =
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> token)
+        |> get(~p"/api/all/feed")
+
+      assert json_response(authed, 200)
     end
   end
 end

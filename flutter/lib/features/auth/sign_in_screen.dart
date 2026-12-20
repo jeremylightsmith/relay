@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 
 import 'auth_controller.dart';
+import 'email_sign_in_sheet.dart';
 
 /// AUTH-02: the provider picker. Google everywhere; on iOS, Apple's official
 /// `SignInWithAppleButton` under it (RE106) — a deliberate departure from the
@@ -14,6 +15,10 @@ import 'auth_controller.dart';
 /// selectively: its GitHub button, "or" divider, email/password fields and
 /// "Forgot password?" are dropped, because `upsert_user_from_provider` is
 /// provider-only — shipping four dead controls is worse than not drawing them.
+/// RE511 adds back one quiet "Sign in with email" text button under the
+/// providers (card mockup A): it opens [EmailSignInSheet] for the App Review
+/// demo account and is not a third provider, so the screen itself still has no
+/// fields and no "or".
 class SignInScreen extends ConsumerWidget {
   const SignInScreen({super.key});
 
@@ -43,7 +48,12 @@ class SignInScreen extends ConsumerWidget {
     // defaultTargetPlatform, not dart:io's Platform.isIOS: widget tests can
     // override the former, and on a device they agree.
     final showApple = defaultTargetPlatform == TargetPlatform.iOS;
-    final googleSpinning = auth.signingIn && auth.method != SignInMethod.apple;
+    // Google spins for its own sign-in and for an unnamed one (null method),
+    // never for Apple's or the email sheet's — those show their own progress.
+    final googleSpinning =
+        auth.signingIn &&
+        auth.method != SignInMethod.apple &&
+        auth.method != SignInMethod.email;
 
     final providerShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(providerRadius),
@@ -137,6 +147,23 @@ class SignInScreen extends ConsumerWidget {
                   ),
                 ),
               ],
+              const SizedBox(height: 20),
+              Center(
+                child: TextButton(
+                  key: const Key('sign_in_email'),
+                  onPressed: auth.signingIn
+                      ? null
+                      : () => showEmailSignInSheet(context),
+                  style: TextButton.styleFrom(
+                    foregroundColor: scheme.onSurface.withValues(alpha: 0.55),
+                    textStyle: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  child: const Text('Sign in with email'),
+                ),
+              ),
               if (auth.error != null) ...[
                 const SizedBox(height: 16),
                 Container(

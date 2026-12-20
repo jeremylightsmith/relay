@@ -166,8 +166,14 @@ sharing behavior.
   content. `seed!/2` creates each missing board (one transaction per board) with
   `Boards.create_board/2` + `mark_example/2`, then the cards through `Hamaca.Cards` with their
   mockup ref numbers (by setting `card_seq`); it skips existing boards, and `reset: true`
-  deletes and recreates them. The template's flows stay **disabled**, so no runner pulls a
-  sample card. Entry points: `mix hamaca.examples.seed --owner <email> [--reset]`, and
+  deletes and recreates them. `seed_copy!(owner, slug)` (RE511) builds the same board and
+  cards as a **private, unmarked** board for `owner` (it shares `seed!/2`'s private builder but
+  never calls `mark_example/2`), returning it with stages preloaded. It resets by deleting the
+  owner's earlier copy (same owner, the example's name and key, nil `example_template`; boards
+  don't record their template) in the same transaction, so the public example board and the
+  owner's other boards are never touched; an unknown slug raises `ArgumentError`. The
+  template's flows stay **disabled**, so no runner pulls a sample card. Entry points:
+  `mix hamaca.examples.seed --owner <email> [--reset]`, and
   `Hamaca.Release.seed_examples/2` on the live node (`bin/hamaca rpc`). Its own boundary because
   `Cards` already depends on `Boards`. **Web:** the public route `/examples/:template` →
   `HamacaWeb.ExampleBoardLive`, in the router's `:public` `live_session` (beside
@@ -181,6 +187,35 @@ sharing behavior.
   place. The New board picker (`TemplatePickerComponents.template_picker/1`'s `examples`, fed
   `Boards.example_boards/0` by `BoardsLive`) links each template card with a seeded example to
   `/examples/<slug>` in a new window.
+- **DemoAccount** (`Hamaca.DemoAccount`, RE511) — the App Review demo login: one env-allowlisted
+  email + password that signs in through the native app onto a populated private Streaks board.
+  `config/runtime.exs` writes `:hamaca, :demo_login` (`[email:, password:]`) from
+  `DEMO_LOGIN_EMAIL` / `DEMO_LOGIN_PASSWORD` outside the test env; `credentials/0` is its
+  **only** reader and returns `{email, password}`, or nil when either is unset or blank (the
+  login is disabled). `credentials/1` is the ADR 0009 seam: an assigns map's explicit
+  `:demo_login` key wins, even when nil. `valid_credentials?/3` runs both
+  `Plug.Crypto.secure_compare/2` checks every time (email normalized with
+  `User.normalize_email/1` on both sides, password exact). `claims/1` is the ONE builder of the
+  demo provider claims (`provider: User.demo_provider()` — `"demo"`, one of
+  `User.synthetic_providers/0`, so usage skips it — `provider_uid: "demo:<email>"`, name
+  "App Review"), and `demo_template/0` (`"bare-minimum"`) the ONE name of the demo board's
+  template. `reset!/1` upserts the user through `Accounts.upsert_user_from_provider/2` and
+  rebuilds its board with `Examples.seed_copy!/2`. No password column, no migration, no
+  hashing. Entry points: `mix hamaca.demo_account [--email <email>]` (defaults to the
+  configured email) and `Hamaca.Release.demo_account/0` on the live node.
+
+  **App Review runbook.**
+  1. Set the two Fly secrets by hand (a human step — agents never run `fly secrets`):
+     `fly secrets set DEMO_LOGIN_EMAIL=review@example.com DEMO_LOGIN_PASSWORD=<long random secret>`.
+  2. Before each App Store submission, reset the demo board so the previous reviewer's approvals
+     and answers are gone:
+     `fly ssh console -C "/app/bin/relay rpc 'Hamaca.Release.demo_account()'"`.
+  3. In App Store Connect → App Review Information: tick **Sign-in required**, enter the
+     `DEMO_LOGIN_EMAIL` value and `<the DEMO_LOGIN_PASSWORD value>`, and add Notes along the lines
+     of: *Tap "Sign in with email". The Streaks board has a card needing your answer in
+     Implement, a card awaiting your review in Review, and cards an AI agent is working.*
+
+  Never commit the real password; docs and tests use placeholders.
 - **Agents** — a board's LLMs (RE433). **Harnesses** (`Schemas.Harness`, table `harnesses`):
   an agent CLI's command template (`{placeholder}`s from `Schemas.Harness.placeholders/0`,
   optional `[ … ]` segments), optional `resume_command` / `session_id_path` / `cost_path` (RE516,
@@ -742,16 +777,25 @@ sharing behavior.
   call; nothing is persisted and the board version never moves. `list_people/1` returns
   `actor: :human | :ai` entries. There is still no agent cursor, and runner/flow agents never
   call `/api/story-map`, so they never appear.
-- **Accounts** — users, Google sign-in and Sign in with Apple. `GoogleTokenValidator` verifies
-  native Google ID tokens; `AppleTokenValidator` verifies iOS Apple identity tokens locally
-  against Apple's JWKS (RS256 pinned, then `iss`/`aud`/`exp`, a SHA-256 nonce bound to the raw
-  nonce the app sends, and a verified email). They back the two native endpoints
-  `POST /api/auth/native/google` and `POST /api/auth/native/apple`, which share one sign-in tail
-  (same session cookie and `{success, user, token, feedback_url, billing}` body); `GET /api/auth/native/me`
-  returns the same shape. `feedback_url` is `RELAY_FEEDBACK_URL` (`null` when unset or blank), read
-  only via `HamacaWeb.Feedback` — the native Settings "Suggest an idea" row and the web account
-  menu's "Suggest an idea" link both use it (RE397). `billing` (RE466) is
-  `Hamaca.Billing.native_status/2`, beside `user` rather than inside it:
+- **Accounts** — users, Google sign-in, Sign in with Apple, and the review-only demo email
+  sign-in. `GoogleTokenValidator` verifies native Google ID tokens; `AppleTokenValidator` verifies
+  iOS Apple identity tokens locally against Apple's JWKS (RS256 pinned, then `iss`/`aud`/`exp`, a
+  SHA-256 nonce bound to the raw nonce the app sends, and a verified email). They back the native
+  endpoints `POST /api/auth/native/google` and `POST /api/auth/native/apple`, which share one
+  sign-in tail (same session cookie and `{success, user, token, feedback_url, billing}` body);
+  `GET /api/auth/native/me` returns the same shape. The third sign-in endpoint,
+  `POST /api/auth/native/demo` (RE511, `{"email", "password"}`), lets App Review in (App Store
+  Guideline 2.1) on the one account allowlisted by `DEMO_LOGIN_EMAIL` / `DEMO_LOGIN_PASSWORD`
+  (read only through `Hamaca.DemoAccount`, above). It checks in this order: unconfigured → **404**
+  `{"success": false, "error": "Not found"}` whatever the params; `email` or `password` missing or
+  not a string → **400** `"Missing email or password"`; a mismatch
+  (`DemoAccount.valid_credentials?/3`, constant-time) → **401** `"Invalid credentials"`, one body
+  that never names the wrong field and carries no `reason`. A match ends in the same sign-in tail
+  with `DemoAccount.claims/1`, so its 200 body and cookie are identical to Apple's and Google's.
+  The user is the synthetic `"demo"` provider (`provider_uid: "demo:<email>"`). `feedback_url` is
+  `RELAY_FEEDBACK_URL` (`null` when unset or blank), read only via `HamacaWeb.Feedback` — the
+  native Settings "Suggest an idea" row and the web account menu's "Suggest an idea" link both use
+  it (RE397). `billing` (RE466) is `Hamaca.Billing.native_status/2`, beside `user` rather than inside it:
   `{"enabled": bool, "standing": "free"|"active"|"past_due"|"cancelled"|"comped"|"paused"|null,
   "through": "YYYY-MM-DD"|null}`. It feeds the native Settings ACCOUNT › Plan row (status only, no
   purchase UI; `free` reads "Free", RE469). `through` is `paid_through` while active or past due,
@@ -761,7 +805,7 @@ sharing behavior.
   `{"enabled": false, "standing": null, "through": null}`. A 401/422/500 body has no `billing`.
   A **suspended** user (RE510) gets **403** `{"success": false, "error": "account_suspended",
   "message": "This account is suspended. Contact support."}` (the message is
-  `HamacaWeb.Auth.suspended_message/0`) from all three endpoints. The check runs after the user is
+  `HamacaWeb.Auth.suspended_message/0`) from all four endpoints. The check runs after the user is
   resolved and before any bearer is minted or session cookie written. Every provider sign-in goes through `upsert_user_from_provider/2`, which looks the
   user up by `provider_uid` first, then by normalized verified email (signing in that existing
   user and keeping its `provider`/`provider_uid`), and inserts only when neither matches; a

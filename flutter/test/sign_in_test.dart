@@ -284,4 +284,23 @@ void main() {
     expect(find.byKey(const Key('sign_in_error')), findsNothing);
     expect(find.byKey(const Key('sign_in_retry')), findsNothing);
   });
+
+  testWidgets('an email sign-in in flight does not spin the Google button', (
+    tester,
+  ) async {
+    await pumpSignIn(
+      tester,
+      seed: const AuthState(
+        status: AuthStatus.signingIn,
+        method: SignInMethod.email,
+      ),
+    );
+
+    expect(find.text('Signing in…'), findsNothing);
+    expect(find.text('Continue with Google'), findsOneWidget);
+    expect(
+      tester.widget<OutlinedButton>(find.byKey(_google)).onPressed,
+      isNull,
+    );
+  });
 }

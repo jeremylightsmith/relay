@@ -192,6 +192,7 @@ defmodule HamacaWeb.Router do
 
     post "/google", NativeAuthController, :google
     post "/apple", NativeAuthController, :apple
+    post "/demo", NativeAuthController, :demo
     get "/me", NativeAuthController, :me
   end
 

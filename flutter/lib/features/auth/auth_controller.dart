@@ -39,7 +39,7 @@ const hamacaSessionCookie = '_hamaca_key';
 enum AuthStatus { restoring, signedOut, signingIn, signedIn }
 
 /// The sign-in providers — the one definition of that set on the client.
-enum SignInMethod { google, apple }
+enum SignInMethod { google, apple, email }
 
 class AuthState {
   const AuthState({
@@ -271,6 +271,33 @@ class AuthController extends Notifier<AuthState> {
       await _completeSignIn(resp, method);
     } catch (e) {
       _failSignIn(e, method);
+    }
+  }
+
+  /// RE511: sign in the one App Review demo account with its email and
+  /// password, through `POST /api/auth/native/demo`.
+  ///
+  /// Returns `null` on success (the state is then signedIn, as after Apple or
+  /// Google) or the message the email sheet shows. A failure deliberately lands
+  /// on a plain signed-out state — no [AuthState.error], no
+  /// [AuthState.method] — because the sheet owns the email error; the screen's
+  /// banner (and its provider "Try again") must never show for it.
+  Future<String?> signInWithEmail(String email, String password) async {
+    const method = SignInMethod.email;
+    state = const AuthState(status: AuthStatus.signingIn, method: method);
+    try {
+      // As typed: the server normalizes the email itself.
+      final resp = await _dio.post(
+        '/api/auth/native/demo',
+        data: {'email': email, 'password': password},
+      );
+      await _completeSignIn(resp, method);
+      return null;
+    } catch (e) {
+      // The type only: the error must never carry the credentials to a log.
+      debugPrint('Email sign-in failed: ${e.runtimeType}');
+      state = const AuthState(status: AuthStatus.signedOut);
+      return emailSignInErrorMessage(e);
     }
   }
 

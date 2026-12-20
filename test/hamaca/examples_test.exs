@@ -37,6 +37,8 @@ defmodule Hamaca.ExamplesTest do
 
   defp card!(board, ref), do: Cards.get_card_by_ref(board, ref)
 
+  defp owned_boards(owner, name), do: Repo.all(from(b in Board, where: b.owner_id == ^owner.id and b.name == ^name))
+
   describe "seed!/2" do
     # Scenario 1
     test "creates the three marked boards with their names and keys" do
@@ -171,6 +173,86 @@ defmodule Hamaca.ExamplesTest do
 
       assert card!(example_board!("bare-minimum"), "ST18").title == "Export streaks to CSV"
       assert Repo.aggregate(Board, :count) == board_count
+    end
+  end
+
+  describe "seed_copy!/2" do
+    # Scenario 2
+    test "builds a private, unmarked copy of the example's board and cards" do
+      owner = insert(:user)
+
+      board = Examples.seed_copy!(owner, "bare-minimum")
+
+      assert board.owner_id == owner.id
+      assert board.name == "Streaks (bare-minimum)"
+      assert board.key == "ST"
+      assert board.example_template == nil
+      assert Boards.example_boards() == %{}
+
+      st11 = card!(board, "ST11")
+      assert st11.status == :needs_input
+      assert [%{actor_type: :agent}] = st11.owners
+      assert Cards.needs_input_questions(board)[st11.id] == "Should weeks start on Sunday or Monday?"
+
+      st9 = card!(board, "ST9")
+      assert st9.status == :in_review
+      owner_id = owner.id
+      assert [%{actor_type: :user, user_id: ^owner_id}] = st9.owners
+
+      for ref <- ["ST10", "ST13"] do
+        card = card!(board, ref)
+        assert card.status == :working
+        assert [%{actor_type: :agent}] = card.owners
+      end
+    end
+
+    # Scenario 3
+    test "leaves the public example board untouched" do
+      seed!()
+      before = example_board!("bare-minimum")
+      card_count = length(Cards.list_cards(before))
+
+      Examples.seed_copy!(insert(:user), "bare-minimum")
+
+      assert {:ok, after_copy} = Boards.get_example_board("bare-minimum")
+      assert after_copy.id == before.id
+      assert after_copy.example_template == "bare-minimum"
+      assert length(Cards.list_cards(after_copy)) == card_count
+    end
+
+    # Scenario 4
+    test "a second copy replaces the owner's first one, resetting its cards" do
+      owner = insert(:user)
+      first = Examples.seed_copy!(owner, "bare-minimum")
+      st9 = card!(first, "ST9")
+      {1, _} = Repo.update_all(from(c in Card, where: c.id == ^st9.id), set: [status: :ready])
+
+      second = Examples.seed_copy!(owner, "bare-minimum")
+
+      assert [%Board{id: id}] = owned_boards(owner, "Streaks (bare-minimum)")
+      assert id == second.id
+      assert second.id != first.id
+      assert card!(second, "ST9").status == :in_review
+    end
+
+    # Scenario 5
+    test "never deletes the owner's other boards" do
+      owner = insert(:user)
+      {:ok, mine} = Boards.create_board(owner, %{name: "My board", key: "MB"})
+
+      Examples.seed_copy!(owner, "bare-minimum")
+      Examples.seed_copy!(owner, "bare-minimum")
+
+      assert [%Board{id: id}] = owned_boards(owner, "My board")
+      assert id == mine.id
+    end
+
+    # Scenario 6
+    test "raises ArgumentError for an unknown template and creates nothing" do
+      owner = insert(:user)
+
+      assert_raise ArgumentError, fn -> Examples.seed_copy!(owner, "nope") end
+      assert Repo.all(from(b in Board, where: b.owner_id == ^owner.id)) == []
     end
   end
 

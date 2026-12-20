@@ -15,6 +15,10 @@ defmodule Hamaca.Examples do
   paths), one transaction per board, and is idempotent. It lives in its own boundary rather than
   under `Hamaca.Boards` because `Hamaca.Cards` already depends on `Hamaca.Boards`. The template's
   flows stay **disabled**, so no runner ever pulls a sample card.
+
+  `seed_copy!/2` (RE511) builds the same board and cards as a private, unmarked board for one
+  owner — the App Review demo account's board (`Hamaca.DemoAccount`) — sharing `seed!/2`'s
+  builder but never marking it as an example.
   """
 
   use Boundary, deps: [Hamaca.Boards, Hamaca.Cards, Hamaca.Repo, Schemas]
@@ -220,11 +224,48 @@ defmodule Hamaca.Examples do
     end
   end
 
+  @doc """
+  Builds a **private** copy of template `slug`'s example board for `owner` (RE511) — the same
+  board, cards, statuses, batons, questions and tasks as `seed!/2`, but never marked as an
+  example (`example_template` stays nil), so it is an ordinary board only its owner sees.
+  Returns the new board with its stages preloaded, as `Hamaca.Boards.create_board/2` does.
+
+  Rerunning it resets the copy: the owner's earlier copy — matched by owner, the example's
+  name and key, and a nil `example_template` (boards don't record their template) — is deleted
+  first, in the same transaction as the build. The public example board and the owner's other
+  boards are never touched. Raises `ArgumentError` for an unknown `slug`.
+  """
+  @spec seed_copy!(User.t(), String.t()) :: Board.t()
+  def seed_copy!(%User{id: owner_id} = owner, slug) when is_binary(slug) do
+    example = get(slug) || raise ArgumentError, "unknown example template: #{inspect(slug)}"
+
+    {:ok, board} =
+      Repo.transaction(fn ->
+        Repo.delete_all(
+          from b in Board,
+            where:
+              b.owner_id == ^owner_id and b.name == ^example.name and b.key == ^example.key and
+                is_nil(b.example_template)
+        )
+
+        build_board!(owner, example)
+      end)
+
+    board
+  end
+
   defp create_example!(owner, example) do
     Repo.delete_all(from b in Board, where: b.example_template == ^example.template)
 
-    {:ok, board} = Boards.create_board(owner, %{name: example.name, key: example.key, template: example.template})
+    board = build_board!(owner, example)
     {:ok, board} = Boards.mark_example(board, example.template)
+    board
+  end
+
+  # The board from the example's template plus its cards, each with its mockup ref number. Never
+  # marks it as an example — `create_example!/2` does that; `seed_copy!/2` doesn't.
+  defp build_board!(owner, example) do
+    {:ok, board} = Boards.create_board(owner, %{name: example.name, key: example.key, template: example.template})
 
     stages = Map.new(board.stages, &{stage_slot(board.stages, &1), &1})
 

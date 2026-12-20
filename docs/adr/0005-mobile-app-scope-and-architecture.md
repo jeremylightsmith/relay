@@ -44,11 +44,14 @@ ADR fixes what belongs on the phone and which parts of it are native. The design
 
 ### Architecture: two layers over one backend
 
-- **Layer 1 — Native (Flutter, iOS-first):** push and its onboarding, sign-in (Google and Sign
-  in with Apple), the tab bar and navigation, the Needs-you inbox, the review approve/reject bar
-  and the reject note, the answer stepper, voice dictation, the new-card sheet, the board
-  switcher (list, star, mute), and settings (including Delete account and its confirm page,
-  RE509).
+- **Layer 1 — Native (Flutter, iOS-first):** push and its onboarding, sign-in (Google, Sign in
+  with Apple, and a review-only email sign-in), the tab bar and navigation, the Needs-you inbox,
+  the review approve/reject bar and the reject note, the answer stepper, voice dictation, the
+  new-card sheet, the board switcher (list, star, mute), and settings (including Delete account
+  and its confirm page, RE509). The email sign-in (RE511) exists because App Store Guideline 2.1
+  requires App Review to reach the main features: it covers a single env-allowlisted account
+  (`DEMO_LOGIN_EMAIL` / `DEMO_LOGIN_PASSWORD`), and its endpoint is 404 when those are
+  unconfigured.
 - **Layer 2 — Embedded LiveView (chromeless):** the board (moves included), the card body
   (`/cards/:ref`, the drawer alone), spec and plan, comments, and mockups. These are never
   re-implemented natively.
@@ -103,6 +106,7 @@ Human-authed, and never the agent board-key `/api`. Full detail is in
 
 - `POST /google`
 - `POST /apple`
+- `POST /demo` (the review-only email sign-in, 404 unless configured)
 - `GET /me`
 
 `/api/all` (the session cookie for device registration, the `relayu_` user API token for the

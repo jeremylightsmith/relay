@@ -27,6 +27,22 @@ const _connectivityFailures = {
   DioExceptionType.sendTimeout,
 };
 
+/// The fallback for any sign-in failure we can't name more precisely.
+const genericSignInMessage =
+    'Something went wrong signing you in. Please try again.';
+
+/// RE511: the email sheet's one refusal message. It never says which of the
+/// two fields was wrong.
+const emailMismatchMessage = "That email and password don't match.";
+
+/// RE511: the email sheet's no-network message.
+const emailUnreachableMessage = "Couldn't reach Hamaca. Check your connection.";
+
+/// The statuses `POST /api/auth/native/demo` answers when the credentials
+/// don't sign anyone in: 400 (missing field), 401 (mismatch) and 404 (the
+/// demo account isn't configured) — deliberately indistinguishable here.
+const _emailMismatchStatuses = {400, 401, 404};
+
 /// Maps a caught sign-in error to what the user should read.
 ///
 /// Returns `null` for user cancellation — there is nothing to apologise for, so
@@ -48,7 +64,21 @@ String? signInErrorMessage(Object error) {
       SignInMethod.google =>
         "Hamaca couldn't sign you in with that Google account.",
       SignInMethod.apple => "Hamaca couldn't sign you in with that Apple ID.",
+      SignInMethod.email => emailSignInErrorMessage(error),
     };
   }
-  return 'Something went wrong signing you in. Please try again.';
+  return genericSignInMessage;
+}
+
+/// RE511: what the email sheet shows for a failed email sign-in. Never null —
+/// there is no cancel to stay silent about — and never the raw error.
+String emailSignInErrorMessage(Object error) {
+  if (error is SignInRejected &&
+      _emailMismatchStatuses.contains(error.statusCode)) {
+    return emailMismatchMessage;
+  }
+  if (error is DioException && _connectivityFailures.contains(error.type)) {
+    return emailUnreachableMessage;
+  }
+  return genericSignInMessage;
 }

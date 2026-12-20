@@ -107,4 +107,62 @@ void main() {
       "Hamaca couldn't sign you in with that Google account.",
     );
   });
+
+  group('RE511 email sign-in', () {
+    const mismatch = "That email and password don't match.";
+    const unreachable = "Couldn't reach Hamaca. Check your connection.";
+    const generic = 'Something went wrong signing you in. Please try again.';
+
+    test('the copy constants say exactly what the card specifies', () {
+      expect(emailMismatchMessage, mismatch);
+      expect(emailUnreachableMessage, unreachable);
+      expect(genericSignInMessage, generic);
+    });
+
+    test('a 400, 401 or 404 rejection reads as a mismatch', () {
+      for (final status in [400, 401, 404]) {
+        expect(
+          emailSignInErrorMessage(
+            SignInRejected(status, method: SignInMethod.email),
+          ),
+          mismatch,
+          reason: '$status should read as a mismatch',
+        );
+      }
+    });
+
+    test('a 500 rejection falls back to the generic copy', () {
+      expect(
+        emailSignInErrorMessage(
+          const SignInRejected(500, method: SignInMethod.email),
+        ),
+        generic,
+      );
+    });
+
+    test('a connection timeout reads as unreachable', () {
+      expect(
+        emailSignInErrorMessage(_dioError(DioExceptionType.connectionTimeout)),
+        unreachable,
+      );
+    });
+
+    test('an unknown error is generic and never leaks the raw text', () {
+      final message = emailSignInErrorMessage(Exception('boom'));
+      expect(message, generic);
+      expect(message, isNot(contains('boom')));
+    });
+
+    test(
+      'signInErrorMessage maps an email rejection through the email copy',
+      () {
+        expect(
+          signInErrorMessage(
+            const SignInRejected(401, method: SignInMethod.email),
+          ),
+          mismatch,
+        );
+      },
+    );
+  });
 }

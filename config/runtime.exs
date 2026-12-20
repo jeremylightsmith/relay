@@ -37,6 +37,14 @@ end
 # prod from `fly secrets set`. Test uses static dummies from
 # config/test.exs, which this must not override with nils.
 if config_env() != :test do
+  # App Review demo login (RE511); either unset/blank disables it. Read only via
+  # Hamaca.DemoAccount.
+  config :hamaca,
+    demo_login: [
+      email: System.get_env("DEMO_LOGIN_EMAIL"),
+      password: System.get_env("DEMO_LOGIN_PASSWORD")
+    ]
+
   # "Suggest an idea" URL (RE397); unset/blank hides it. Read only via HamacaWeb.Feedback.
   config :hamaca, feedback_url: System.get_env("RELAY_FEEDBACK_URL")
 

@@ -51,6 +51,25 @@ defmodule Hamaca.Release do
   end
 
   @doc """
+  Creates or resets the App Review demo account (`Hamaca.DemoAccount.reset!/1`, RE511) for the
+  configured `DEMO_LOGIN_EMAIL`, returning `%{user: user, board: board}`. Raises
+  `ArgumentError` when `DEMO_LOGIN_EMAIL` or `DEMO_LOGIN_PASSWORD` is unset or blank.
+
+  Like `seed_examples/2`, this runs against the **live** node, never `load_app`/`with_repo`:
+  the seeder's `Hamaca.Events` broadcasts need the running app's PubSub. Run it before each App
+  Store submission to discard the previous reviewer's approvals and answers. On Fly:
+
+      fly ssh console -C "/app/bin/relay rpc 'Hamaca.Release.demo_account()'"
+  """
+  @spec demo_account() :: %{user: Schemas.User.t(), board: Schemas.Board.t()}
+  def demo_account do
+    case Hamaca.DemoAccount.credentials() do
+      {email, _password} -> Hamaca.DemoAccount.reset!(email)
+      nil -> raise ArgumentError, "DEMO_LOGIN_EMAIL and DEMO_LOGIN_PASSWORD are not set"
+    end
+  end
+
+  @doc """
   The stages and flows of the example board for each template in `slugs`
   (`Hamaca.Boards.template_parts/1`), as `%{slug => parts}` — what `prod pull-demo-flows` writes
   back into `docs/designs/templates/<slug>.json`. Raises `ArgumentError` for a template with no

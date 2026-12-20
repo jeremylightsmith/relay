@@ -32,15 +32,22 @@ defmodule Schemas.User do
 
   @type t :: %__MODULE__{}
 
-  # RE475 — the dev sign-in (`GET /dev/login`) and the seed script's accounts. Not real people, so
-  # usage neither tracks nor counts them.
-  @synthetic_providers ["dev", "seed"]
+  # RE511 — the App Review demo account (`Hamaca.DemoAccount`).
+  @demo_provider "demo"
 
-  @doc "The providers of synthetic (dev and seed) accounts — the ONE list usage skips and filters."
+  # RE475 — the dev sign-in (`GET /dev/login`), the seed script's accounts and (RE511) the App
+  # Review demo account. Not real people, so usage neither tracks nor counts them.
+  @synthetic_providers ["dev", "seed", @demo_provider]
+
+  @doc "The App Review demo account's provider (RE511) — the ONE definition of `\"demo\"`."
+  @spec demo_provider() :: String.t()
+  def demo_provider, do: @demo_provider
+
+  @doc "The providers of synthetic (dev, seed and demo) accounts — the ONE list usage skips and filters."
   @spec synthetic_providers() :: [String.t()]
   def synthetic_providers, do: @synthetic_providers
 
-  @doc "True for a dev or seed account (`synthetic_providers/0`)."
+  @doc "True for a dev, seed or demo account (`synthetic_providers/0`)."
   @spec synthetic?(t()) :: boolean()
   def synthetic?(%__MODULE__{provider: provider}), do: provider in @synthetic_providers
 

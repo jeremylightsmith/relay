@@ -65,6 +65,8 @@ flowchart LR
     Cards --> Votes
     Connections --> Accounts
     Connections --> Repo
+    DemoAccount --> Accounts
+    DemoAccount --> Examples
     Events --> BoardWatch
     Events --> Repo
     Examples --> Boards
