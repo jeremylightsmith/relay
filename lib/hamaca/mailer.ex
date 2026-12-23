@@ -4,7 +4,8 @@ defmodule Hamaca.Mailer do
   (browse it at `/dev/mailbox`), `Swoosh.Adapters.Test` in test, and `Swoosh.Adapters.Resend` in
   prod once `RESEND_API_KEY` and `MAIL_FROM` are set (`config/runtime.exs`).
 
-  Callers go through `Hamaca.Billing.Notifier.deliver/1`, which honors the `:mail_enabled` switch.
+  Callers go through `Hamaca.Mail.deliver/1`, which honors the `:mail_enabled` switch
+  (`Hamaca.Moderation.Notifier` still carries its own copy of that gate).
   """
 
   use Boundary, deps: []

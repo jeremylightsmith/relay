@@ -46,10 +46,13 @@ config :ex_aws, http_client: ExAws.Request.Req
 # adapter; prod overrides to S3 (Tigris) in config/runtime.exs.
 config :hamaca, Hamaca.Attachments, storage: Hamaca.Attachments.Storage.Local
 
-# Billing emails (RE464): `Hamaca.Mailer` (Swoosh). Off unless switched on — `:mail_enabled` is read
-# through `Hamaca.Config.get/2`, and a disabled notifier only logs what it would have sent. Dev
-# delivers to the Local adapter (browse it at /dev/mailbox), test to the Test adapter, and prod
-# to Resend once config/runtime.exs sees RESEND_API_KEY + MAIL_FROM. `:app_url` is the absolute
+# App email (RE464, RE533): sent by `Hamaca.Mail` through `Hamaca.Mailer` (Swoosh). Off unless
+# switched on — `:mail_enabled` is read through `Hamaca.Config.get/2`, and with it off
+# `Hamaca.Mail.deliver/1` only logs what it would have sent. Dev delivers to the Local adapter
+# (browse it at /dev/mailbox), test to the Test adapter, and prod to Resend once
+# config/runtime.exs sees RESEND_API_KEY + MAIL_FROM. `:mail_from` signs billing mail;
+# `:mail_noreply_from` signs mail nobody should reply to (MAIL_NOREPLY_FROM, else MAIL_FROM, in
+# prod). `:app_url` is the absolute
 # origin email links point at (the domain may not reach `HamacaWeb.Endpoint.url/0`). No hackney:
 # only prod makes HTTP calls, through `Swoosh.ApiClient.Req` (config/prod.exs).
 config :hamaca, Hamaca.Mailer, adapter: Swoosh.Adapters.Local
@@ -101,6 +104,7 @@ config :hamaca, extra_hosts: []
 config :hamaca,
   mail_enabled: false,
   mail_from: "Hamaca <billing@localhost>",
+  mail_noreply_from: "Hamaca <no-reply@localhost>",
   app_url: "http://localhost:4000"
 
 # Server-side scheduler shell (ADR 0006 / RLY-133): off by default (no auto-start

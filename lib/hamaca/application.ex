@@ -47,12 +47,14 @@ defmodule Hamaca.Application do
         # RE460: the hourly billing clock (resolves unknown answers, charges renewals, retries,
         # sends the billing emails). Only ticks when billing is on — never in test or on a self-hosted install.
         {Hamaca.Billing.Clock, enabled: Hamaca.Billing.enabled?()},
+        # RE533: the hourly idea-summary clock (each member's daily email of new public-board ideas).
+        {Hamaca.IdeaSummaries.Clock, enabled: Application.get_env(:hamaca, :idea_summary_clock, true)},
         # Push dispatch runs off the caller's process so a status change never waits
         # on (or fails because of) Apple (RLY-81).
         {Task.Supervisor, name: Hamaca.Push.TaskSupervisor},
-        # Billing emails run off the billing clock's process, so a tick never waits on (or fails
-        # because of) the mail provider (RE464).
-        {Task.Supervisor, name: Hamaca.Billing.TaskSupervisor},
+        # App email (`Hamaca.Mail.dispatch/1`: billing notices, idea summaries) runs off the caller's
+        # process, so a clock tick never waits on (or fails because of) the mail provider (RE464, RE533).
+        {Task.Supervisor, name: Hamaca.Mail.TaskSupervisor},
         # The operator's new-report emails run off the reporter's process, so a report never
         # waits on (or fails because of) the mail provider (RE510).
         {Task.Supervisor, name: Hamaca.Moderation.TaskSupervisor},

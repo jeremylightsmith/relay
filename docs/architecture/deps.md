@@ -43,7 +43,7 @@ flowchart LR
     Attachments --> Repo
     Billing --> Brand
     Billing --> Config
-    Billing --> Mailer
+    Billing --> Mail
     Billing --> Repo
     Boards --> Activity
     Boards --> Agents
@@ -75,6 +75,14 @@ flowchart LR
     Flows --> Agents
     Flows --> Repo
     Flows --> Setup
+    IdeaSummaries --> Brand
+    IdeaSummaries --> Config
+    IdeaSummaries --> Mail
+    IdeaSummaries --> Moderation
+    IdeaSummaries --> Repo
+    IdeaSummaries --> Votes
+    Mail --> Config
+    Mail --> Mailer
     Members --> Events
     Members --> Repo
     Moderation --> Brand

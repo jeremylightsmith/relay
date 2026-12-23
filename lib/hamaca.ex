@@ -40,6 +40,8 @@ defmodule Hamaca do
       Flows,
       Flows.Document,
       Flows.Shape,
+      IdeaSummaries,
+      Mail,
       Mailer,
       Markdown,
       Members,

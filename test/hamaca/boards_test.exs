@@ -517,6 +517,55 @@ defmodule Hamaca.BoardsTest do
     end
   end
 
+  # RE533: each member's own switch for the daily email summary of new public-board ideas.
+  describe "set_idea_summary_email/3" do
+    test "is on by default for a new membership" do
+      user = insert(:user)
+      board = member_board(user, "Relay")
+
+      assert membership(user, board).idea_summary_email == true
+    end
+
+    test "sets (not toggles) the caller's switch and returns the value set" do
+      user = insert(:user)
+      board = member_board(user, "Zeta", slug: "zeta-summary")
+
+      assert Boards.set_idea_summary_email(user, "zeta-summary", false) == {:ok, false}
+      assert Boards.set_idea_summary_email(user, "zeta-summary", false) == {:ok, false}
+      assert membership(user, board).idea_summary_email == false
+
+      assert Boards.set_idea_summary_email(user, "zeta-summary", true) == {:ok, true}
+      assert membership(user, board).idea_summary_email == true
+    end
+
+    test "is :not_found on a board the user is not a member of, or an unknown slug" do
+      owner = insert(:user)
+      theirs = member_board(owner, "Theirs", slug: "theirs-summary")
+      user = insert(:user)
+
+      assert Boards.set_idea_summary_email(user, "theirs-summary", false) == {:error, :not_found}
+      assert membership(owner, theirs).idea_summary_email == true
+      assert Boards.set_idea_summary_email(user, "no-such-board", false) == {:error, :not_found}
+    end
+
+    test "changes only the caller's own membership row" do
+      user = insert(:user)
+      other = insert(:user)
+      board = member_board(user, "Shared")
+      insert(:membership, board: board, user: other)
+
+      assert Boards.set_idea_summary_email(user, board.slug, false) == {:ok, false}
+      assert membership(user, board).idea_summary_email == false
+      assert membership(other, board).idea_summary_email == true
+    end
+
+    test "Membership.changeset/2 never casts :idea_summary_email" do
+      changeset = Membership.changeset(%Membership{}, %{email: "x@example.com", idea_summary_email: false})
+
+      refute Map.has_key?(changeset.changes, :idea_summary_email)
+    end
+  end
+
   describe "get_board/2 and get_board!/2" do
     test "returns the owner's board by slug with stages preloaded" do
       user = insert(:user)

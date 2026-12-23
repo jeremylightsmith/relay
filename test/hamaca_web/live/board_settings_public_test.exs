@@ -8,6 +8,7 @@ defmodule HamacaWeb.BoardSettingsPublicTest do
   alias Hamaca.Moderation
   alias Hamaca.Repo
   alias Schemas.BoardBlock
+  alias Schemas.Membership
 
   setup %{conn: conn} do
     user = insert(:user)
@@ -203,6 +204,113 @@ defmodule HamacaWeb.BoardSettingsPublicTest do
       {:ok, view, _html} = open_public(conn, board)
 
       assert has_element?(view, "#blocked-people #blocked-person-#{s.id}")
+    end
+  end
+
+  describe "RE533 daily idea-summary switch" do
+    @helper "listing ideas other people posted here. Nothing on days without any. Other members choose for themselves."
+
+    defp enable_public(view) do
+      view
+      |> element("#public-settings-form")
+      |> render_change(%{"board" => %{"public_enabled" => "true"}})
+    end
+
+    defp summary_switch(board, user) do
+      Repo.get_by!(Membership, board_id: board.id, user_id: user.id).idea_summary_email
+    end
+
+    test "1. the Email block is absent while the public board is off", %{conn: conn, board: board} do
+      {:ok, view, _html} = live(conn, ~p"/board/#{board.slug}/settings?section=public")
+
+      refute has_element?(view, "#idea-summary-email-block")
+    end
+
+    test "2. enabling the public board shows the Email block, switched on", %{conn: conn, board: board, owner: owner} do
+      {:ok, view, _html} = live(conn, ~p"/board/#{board.slug}/settings?section=public")
+      enable_public(view)
+
+      assert has_element?(view, "#idea-summary-email-block", "Email")
+      assert has_element?(view, "#idea-summary-email-block", "JUST YOU")
+      assert has_element?(view, "#idea-summary-email-block", "Email me a daily summary of new ideas")
+      assert has_element?(view, "#idea-summary-email-block", "One email a day to #{owner.email} #{@helper}")
+      assert has_element?(view, "#idea-summary-email-toggle[checked]")
+    end
+
+    test "3. turning the public board back off hides the Email block", %{conn: conn, board: board} do
+      {:ok, view, _html} = live(conn, ~p"/board/#{board.slug}/settings?section=public")
+      enable_public(view)
+      assert has_element?(view, "#idea-summary-email-block")
+
+      # The browser's payload for an unchecked checkbox has no public_enabled key — only the picked
+      # intake radio. element/render_change would re-merge the DOM's still-checked value.
+      stage_id = to_string(hd(Repo.preload(board, :stages).stages).id)
+      render_change(view, "save_public_settings", %{"board" => %{"public_intake_stage_id" => stage_id}})
+      refute Repo.reload!(board).public_enabled
+
+      refute has_element?(view, "#idea-summary-email-block")
+    end
+
+    test "4. clicking the switch flips and persists the viewer's own setting",
+         %{conn: conn, board: board, owner: owner} do
+      {:ok, view, _html} = live(conn, ~p"/board/#{board.slug}/settings?section=public")
+      enable_public(view)
+      assert has_element?(view, "#idea-summary-email-toggle[checked]")
+
+      view |> element("#idea-summary-email-toggle") |> render_click()
+
+      refute has_element?(view, "#idea-summary-email-toggle[checked]")
+      assert summary_switch(board, owner) == false
+
+      {:ok, view, _html} = live(conn, ~p"/board/#{board.slug}/settings?section=public")
+      assert has_element?(view, "#idea-summary-email-toggle")
+      refute has_element?(view, "#idea-summary-email-toggle[checked]")
+
+      view |> element("#idea-summary-email-toggle") |> render_click()
+
+      assert summary_switch(board, owner) == true
+      assert has_element?(view, "#idea-summary-email-toggle[checked]")
+    end
+
+    test "5. the switch is per member", %{conn: conn, board: board, owner: owner} do
+      b = insert(:user)
+      insert(:membership, board: board, user: b)
+
+      {:ok, view, _html} = live(conn, ~p"/board/#{board.slug}/settings?section=public")
+      enable_public(view)
+      view |> element("#idea-summary-email-toggle") |> render_click()
+
+      assert summary_switch(board, owner) == false
+      assert summary_switch(board, b) == true
+
+      {:ok, b_view, _html} = live(log_in_user(build_conn(), b), ~p"/board/#{board.slug}/settings?section=public")
+
+      assert has_element?(b_view, "#idea-summary-email-toggle[checked]")
+      assert has_element?(b_view, "#idea-summary-email-block", "One email a day to #{b.email} #{@helper}")
+    end
+
+    test "6. the settings link from the email shows the Email block on first render",
+         %{conn: conn, board: board} do
+      {:ok, _board} = Boards.update_public_settings(board, %{"public_enabled" => true})
+
+      {:ok, view, html} = live(conn, ~p"/board/#{board.slug}/settings?section=public")
+
+      assert has_element?(view, "#public-pane")
+      assert has_element?(view, "#idea-summary-email-block")
+      assert html =~ "idea-summary-email-block"
+    end
+
+    test "7. the switch and badge match the mockup's classes", %{conn: conn, board: board} do
+      {:ok, view, _html} = live(conn, ~p"/board/#{board.slug}/settings?section=public")
+      enable_public(view)
+
+      assert has_element?(view, "#idea-summary-email-toggle.toggle.toggle-primary")
+
+      assert has_element?(
+               view,
+               "#idea-summary-email-block .badge.badge-xs.badge-primary.badge-outline.font-mono",
+               "JUST YOU"
+             )
     end
   end
 end

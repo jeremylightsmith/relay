@@ -125,8 +125,8 @@ defmodule Hamaca.Billing.NotifierDisabledLogTest do
   alias Hamaca.Billing.Notifier
 
   setup do
-    Logger.put_module_level(Notifier, :info)
-    on_exit(fn -> Logger.delete_module_level(Notifier) end)
+    Logger.put_module_level(Hamaca.Mail, :info)
+    on_exit(fn -> Logger.delete_module_level(Hamaca.Mail) end)
   end
 
   test "deliver/1 only logs when no mail provider is configured" do

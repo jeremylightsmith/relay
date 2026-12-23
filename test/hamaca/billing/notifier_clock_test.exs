@@ -222,8 +222,8 @@ defmodule Hamaca.Billing.NotifierClockMailOffTest do
 
   setup do
     Process.put(:billing_enabled, true)
-    Logger.put_module_level(Notifier, :info)
-    on_exit(fn -> Logger.delete_module_level(Notifier) end)
+    Logger.put_module_level(Hamaca.Mail, :info)
+    on_exit(fn -> Logger.delete_module_level(Hamaca.Mail) end)
   end
 
   test "with no mail provider, notices are recorded, nothing is sent, and charging is unaffected" do

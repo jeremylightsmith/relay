@@ -49,15 +49,15 @@ defmodule Hamaca.Billing do
   self-hosted install — there is no limit, nothing is read-only or noticed, and no account is
   opened at sign-up.
 
-  **Depends on `Hamaca.Brand`, `Hamaca.Config`, `Hamaca.Mailer`, `Hamaca.Repo` and `Schemas` only** — `Hamaca.Accounts`
+  **Depends on `Hamaca.Brand`, `Hamaca.Config`, `Hamaca.Mail`, `Hamaca.Repo` and `Schemas` only** — `Hamaca.Accounts`
   (the account at sign-up) and `Hamaca.Runs` call in, so a back-dependency would be a boundary
   cycle. Billing emails (`Hamaca.Billing.Notifier`, RE464) — card declined, dropped to Free, each
   once per account and period, sent by `run_clock/2`'s last step — go out through the leaf
-  `Hamaca.Mailer`. A board is resolved to its owner, and a Free owner's boards counted, by reading
+  `Hamaca.Mail`. A board is resolved to its owner, and a Free owner's boards counted, by reading
   `Schemas.Board` and `Schemas.Card` directly.
   """
 
-  use Boundary, deps: [Hamaca.Brand, Hamaca.Config, Hamaca.Mailer, Hamaca.Repo, Schemas], exports: [Standing]
+  use Boundary, deps: [Hamaca.Brand, Hamaca.Config, Hamaca.Mail, Hamaca.Repo, Schemas], exports: [Standing]
 
   import Ecto.Query
 

@@ -19,6 +19,10 @@ defmodule Schemas.Membership do
   board and removes the board's cards from their app-icon badge (RE489); browser notifications
   and the in-app needs-you counts are unaffected. Never cast — written only by
   `Hamaca.Boards.set_muted/3`.
+
+  `idea_summary_email` is the member's own switch for the daily email summary of new
+  public-board ideas on this board (RE533), on by default. Never cast — written only by
+  `Hamaca.Boards.set_idea_summary_email/3`.
   """
 
   use Ecto.Schema
@@ -29,6 +33,7 @@ defmodule Schemas.Membership do
     field :email, :string
     field :starred, :boolean, default: false
     field :muted, :boolean, default: false
+    field :idea_summary_email, :boolean, default: true
 
     belongs_to :board, Schemas.Board
     belongs_to :user, Schemas.User

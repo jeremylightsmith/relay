@@ -1,9 +1,9 @@
 import Config
 
-# Billing emails (RE464): the Test adapter messages the delivering process (and its `$callers`),
-# and `async: false` runs `Hamaca.Billing.Notifier.dispatch/1` inline in the test process — so
+# App email (RE464, RE533): the Test adapter messages the delivering process (and its `$callers`),
+# and `async: false` runs `Hamaca.Mail.dispatch/1` inline in the test process — so
 # `Swoosh.TestAssertions` see deliveries. A test silences mail with `Process.put(:mail_enabled, false)`.
-config :hamaca, Hamaca.Billing.Notifier, async: false
+config :hamaca, Hamaca.Mail, async: false
 config :hamaca, Hamaca.Mailer, adapter: Swoosh.Adapters.Test
 # The operator's new-report emails (RE510) dispatch inline the same way.
 config :hamaca, Hamaca.Moderation.Notifier, async: false
@@ -61,6 +61,10 @@ config :hamaca, :fcm_req_options, plug: {Req.Test, Hamaca.Push.Delivery.FCM}
 # so GoogleTokenValidator hits an in-process stub instead of real Google.
 config :hamaca, :google_client_id, "test-google-client-id"
 config :hamaca, :google_tokeninfo_req_options, plug: {Req.Test, Hamaca.Accounts.GoogleTokenValidator}
+
+# Idea summaries (RE533): the app's hourly clock schedules no tick; a test starts its own via
+# start_supervised!/1 and sends it `:tick`.
+config :hamaca, :idea_summary_clock, false
 
 # Runs engine (RLY-132): tests start their own Hamaca.Runs.Supervisor via
 # start_supervised!/1 — the app tree must not race them or touch the DB

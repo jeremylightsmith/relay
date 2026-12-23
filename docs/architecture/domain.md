@@ -154,6 +154,11 @@ sharing behavior.
   out of the app-icon badge (`Cards.needs_you_badge_count/1`, RE496); browser notifications and
   the in-app needs-you counts (feed, tab badge, switcher) are unaffected. Muting never moves a row
   in the display order.
+  The **daily idea-summary switch** (RE533) is a third per-member flag on the membership
+  (`board_members.idea_summary_email`, not null, default `true`, never cast): written only by
+  `set_idea_summary_email/3`, which mirrors `set_muted/3` (sets, never toggles; only the caller's
+  own row; `{:error, :not_found}` without a resolved membership). `Hamaca.IdeaSummaries` emails
+  only members with it on.
 - **Examples** (`Hamaca.Examples`, RE444) — the public, read-only example board for each
   template: **Streaks (bare-minimum)** `ST`, **Pantry (design-led)** `PA` and **Tiny Dungeon
   (three-brain)** `DU`. Content lives in `docs/designs/templates/examples/<slug>.json` (name,
@@ -1052,7 +1057,7 @@ sharing behavior.
   install never bills. `ensure_account/1` is get-or-create (`on_conflict: :nothing` on
   `user_id`) and writes no date — every new account stands on Free. `cancel/2` keeps unlimited
   boards through `paid_through`; `resume/2` clears the cancellation (billing date unchanged);
-  both broadcast `{:billing_changed, user_id}` on `billing:<user_id>`, as does a Free board pick. Depends on Brand, Config, Mailer,
+  both broadcast `{:billing_changed, user_id}` on `billing:<user_id>`, as does a Free board pick. Depends on Brand, Config, Mail,
   Repo and Schemas only — Accounts and Runs call in, so it never reaches Accounts, Boards, Cards
   or Runs; it counts a Free owner's boards by reading `Schemas.Board` and `Schemas.Card` directly.
   `Hamaca.Billing.Periods` (pure) is the billing-date arithmetic (`renews_on/3` clamps a day past
@@ -1061,9 +1066,11 @@ sharing behavior.
   **Emails (RE464, RE469):** `Hamaca.Billing.Notifier` builds the card-declined and dropped-to-Free
   emails (`card_declined_email/2`, `dropped_to_free_email/1`; plain text + minimal escaped HTML,
   each linking to `billing_url/0` = `:app_url` + `/account/billing`, never `HamacaWeb`),
-  `deliver/1`s them through `Hamaca.Mailer` only while `:mail_enabled` (via `Hamaca.Config`) is
-  `true` — otherwise it logs what it would have sent — and `dispatch/1` runs a delivery under
-  `Hamaca.Billing.TaskSupervisor` (inline in test), never raising into the caller. `notify_due/1`,
+  and sends them through `Hamaca.Mail` (RE533; `Notifier.deliver/1`, `dispatch/1` and `sender/1`
+  are `defdelegate`s to it): mail goes out only while `:mail_enabled` (via `Hamaca.Config`) is
+  `true` — otherwise it logs what it would have sent — and a delivery runs under
+  `Hamaca.Mail.TaskSupervisor` (inline in test), never raising into the caller. Billing mail is
+  still signed by `:mail_from`, not the no-reply sender. `notify_due/1`,
   the clock's last step, sends each email **at most once per account and period**: it inserts a
   `billing_notices` row (`on_conflict: :nothing` on the `billing_notices_once` unique index)
   outside any transaction and dispatches only when the insert created the row (notice kinds
@@ -1941,14 +1948,51 @@ sharing behavior.
   drives the chart only — and `user_detail/2` when `?user=<id>` opens its side panel; search
   filters the loaded rows in memory, and nothing updates live. Its day strips and chart are
   `HamacaWeb.AdminComponents.usage_strip/1` and `stacked_bars/1`.
+- **IdeaSummaries** (`Hamaca.IdeaSummaries`, RE533) — the daily email summary of new public-board
+  ideas (deps Brand, Config, Mail, Moderation, Repo, Votes, Schemas). An idea is a card with
+  `posted_by_user_id` set. `send_hour/0` (14) is the policy hour; `window(date)` is
+  `{date-1 14:00Z, date 14:00Z}`, used half-open on `cards.inserted_at`. `summaries_due/1` loads the
+  boards with `public_enabled` and an idea in the window (intake stage preloaded), then per board
+  one `%{board, user, ideas}` per resolved member (`user_id` set, one per user) with
+  `idea_summary_email` on, each without the member's own ideas or any they reported
+  (`Moderation.hidden_for_reporter_ids/2`); a member left with none gets nothing. Ideas off the
+  public board through moderation are left out for everyone, by the same composers
+  `Boards.list_public_cards/1` uses: hidden or by a suspended poster
+  (`Moderation.exclude_hidden_cards/1`), or by a poster the owner blocked
+  (`Moderation.exclude_blocked_posters/2`); archived and moved ideas stay, tagged. Ideas are oldest first, as `%{card, ref, poster, votes, state}` — votes from one
+  `Votes.counts_for_cards/1` per board, `state` `:archived`, `{:moved, top_level_stage_name}` once
+  the card's top-level stage is no longer the intake, else `:open`. `notify_due/1` inserts one
+  `idea_summaries` row per summary (`on_conflict: :nothing` on `idea_summaries_once`, outside any
+  transaction) and dispatches `summary_email/4` through `Hamaca.Mail` only when the insert created
+  the row — so each member gets at most one summary per board per day, rows are recorded while
+  mail is off, and it answers how many rows it newly recorded. Each board is isolated (a raise is
+  logged `IdeaSummaries: board <id> …` and skipped); it never raises. `summary_email/4` is from
+  `Mail.noreply_sender/0` with no Reply-To, subject `N new idea(s) on <Board>`, a text and an
+  inline-styled HTML body (one section per idea with an **Open card in Hamaca** link to
+  `<app_url>/board/<slug>?card=<REF>`, times in UTC, and a footer link to
+  `<app_url>/board/<slug>/settings?section=public`). `Hamaca.IdeaSummaries.Clock` runs
+  `notify_due/1` hourly from `send_hour/0` (see [`runtime.md`](runtime.md)). In
+  `HamacaWeb.BoardSettingsLive`'s Public board pane, shown only while `public_enabled` is on and
+  outside the public-settings form, the Email block (**JUST YOU**) toggles the viewer's own
+  `idea_summary_email` via `Boards.set_idea_summary_email/3` (event `toggle_idea_summary_email`;
+  every member may change their own switch, even on an archived board).
+- **Mail** (`Hamaca.Mail`, RE533) — gated, off-process app email, a leaf boundary (deps Config,
+  Mailer). `deliver/1` sends through `Hamaca.Mailer` only while `:mail_enabled` (via
+  `Hamaca.Config`) is `true`, otherwise logs `no mail provider configured; not sending
+  "<subject>" to <address>`, and never raises; `dispatch/1` runs a function under
+  `Hamaca.Mail.TaskSupervisor` (inline when `config :hamaca, Hamaca.Mail, async: false`, as in
+  test), never raising or exiting into the caller; `sender/1` parses `"Name <address>"` into
+  Swoosh's `{name, address}`; `noreply_sender/0` is that for `:mail_noreply_from`
+  (`MAIL_NOREPLY_FROM` in prod, falling back to `MAIL_FROM`). Billing's notifier delegates to it.
 - **Mailer** (`Hamaca.Mailer`, RE464) — the Swoosh mailer, a leaf boundary: Local adapter in dev
   (`/dev/mailbox`), Test in test, Resend in prod once `RESEND_API_KEY` + `MAIL_FROM` are set.
-  Called only through `Hamaca.Billing.Notifier.deliver/1` and `Hamaca.Moderation.Notifier.deliver/1`.
+  Called only through `Hamaca.Mail.deliver/1` and `Hamaca.Moderation.Notifier.deliver/1` (which
+  still keeps its own copy of the gate).
 - **Markdown**, **Repo**, **Config** — rendering, Ecto plumbing, and
   `Hamaca.Config`: the `ProcessTree` seam (`cache: false`) through which the values tests vary
   (`:apple_client_ids`, `:runs_auto_start`, `GIT_SHA`, and billing's `:billing_enabled`,
   `:billing_payments`, `:billing_price_cents`, `:stripe_secret_key`, `:stripe_webhook_secret`, and
-  billing email's `:mail_enabled`, and usage's `:usage_tracker`) are
+  email's `:mail_enabled` and `:mail_noreply_from`, and usage's `:usage_tracker`) are
   read, so a test overrides them with
   `Process.put/2` instead of mutating app/OS env (RE419, ADR 0009 rule 1).
 
@@ -2008,6 +2052,8 @@ erDiagram
     User ||--o| BillingAccount : "pays (RE460)"
     BillingAccount ||--o{ BillingPaymentAttempt : "charges"
     BillingAccount ||--o{ BillingNotice : "emails (RE464)"
+    Board ||--o{ IdeaSummary : "daily idea emails (RE533)"
+    User ||--o{ IdeaSummary : "daily idea emails (RE533)"
     Card ||--o{ Vote : upvotes
     User ||--o{ Vote : cast
     User |o--o{ Card : "requested (created_by_user_id, RE500)"
@@ -2040,7 +2086,11 @@ called: `status` / `kind` / `source` (`Ecto.Enum`s owned by `statuses/0`, `kinds
 `billing_payment_attempts_one_open_per_account`. A `BillingNotice` (`billing_notices`, cascade on
 account delete, RE464) is one billing email sent: `kind` (`Schemas.BillingNotice.kinds/0`) and
 `period_key`, unique per account by the index `billing_notices_once`, inserted before the email
-goes out so each is sent at most once per period.
+goes out so each is sent at most once per period. An `IdeaSummary` (`idea_summaries`, cascade on
+board and on user delete, RE533) is one daily idea-summary email sent: `summary_date` and
+`idea_count`, unique per board and user by the index `idea_summaries_once`
+(`board_id, user_id, summary_date`), inserted before the email goes out so each member gets at
+most one per board per day; `board_id` / `user_id` are never cast.
 
 A `ContentReport` (`content_reports`, owned by `Hamaca.Moderation`, RE510) is one person's
 report of one item: `reporter_id` (cascade on user delete) and exactly one of `card_id` /

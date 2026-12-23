@@ -303,6 +303,26 @@ defmodule Hamaca.Boards do
     end
   end
 
+  @doc """
+  Sets (does not toggle) the user's own switch for the daily email summary of new public-board
+  ideas on the board with `slug` and returns the value set (RE533). Only the caller's own
+  membership row changes. `{:error, :not_found}` when the user has no resolved membership on a
+  board with that slug.
+  """
+  @spec set_idea_summary_email(User.t(), String.t(), boolean()) :: {:ok, boolean()} | {:error, :not_found}
+  def set_idea_summary_email(%User{id: user_id}, slug, enabled) when is_binary(slug) and is_boolean(enabled) do
+    query =
+      from m in Membership,
+        join: b in Board,
+        on: b.id == m.board_id,
+        where: m.user_id == ^user_id and b.slug == ^slug
+
+    case Repo.update_all(query, set: [idea_summary_email: enabled]) do
+      {0, _} -> {:error, :not_found}
+      {_, _} -> {:ok, enabled}
+    end
+  end
+
   # The ONE name order (RE395): case-insensitive name, id as the stable tiebreak. Appends to a
   # query whose board binding is named `:board`, after any order it already has (stars first).
   defp order_by_name(query) do

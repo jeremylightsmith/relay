@@ -150,15 +150,21 @@ if config_env() == :prod do
   mail_blank? = fn value -> is_nil(value) or String.trim(value) == "" end
   resend_api_key = System.get_env("RESEND_API_KEY")
   mail_from = System.get_env("MAIL_FROM")
+  mail_noreply_from = System.get_env("MAIL_NOREPLY_FROM")
 
-  # Billing emails (RE464). Links in mail point at the public origin. Mail is sent through Resend
+  # App email (RE464, RE533). Links in mail point at the public origin. Mail is sent through Resend
   # only when both RESEND_API_KEY and MAIL_FROM are set; otherwise it stays disabled and
-  # `Hamaca.Billing.Notifier` just logs what it would have sent.
+  # `Hamaca.Mail` just logs what it would have sent. The no-reply sender is MAIL_NOREPLY_FROM,
+  # falling back to MAIL_FROM so prod never sends from the `localhost` default.
   config :hamaca, app_url: "https://#{host}"
 
   if not mail_blank?.(resend_api_key) and not mail_blank?.(mail_from) do
     config :hamaca, Hamaca.Mailer, adapter: Swoosh.Adapters.Resend, api_key: resend_api_key
-    config :hamaca, mail_enabled: true, mail_from: mail_from
+
+    config :hamaca,
+      mail_enabled: true,
+      mail_from: mail_from,
+      mail_noreply_from: if(mail_blank?.(mail_noreply_from), do: mail_from, else: mail_noreply_from)
   end
 
   tigris_endpoint =

@@ -348,6 +348,38 @@ defmodule HamacaWeb.BoardSettingsLive do
                 </div>
               </.form>
 
+              <%!-- RE533 — the viewer's own daily idea summary; outside the phx-change form so a
+                   click never fires save_public_settings --%>
+              <div
+                :if={@board.public_enabled}
+                id="idea-summary-email-block"
+                style="display:flex;flex-direction:column;gap:8px;margin-top:26px;"
+              >
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <label style="font-size:12px;font-weight:600;color:color-mix(in oklab, var(--color-base-content) 80%, transparent);">
+                    Email
+                  </label>
+                  <span class="badge badge-xs badge-primary badge-outline font-mono">JUST YOU</span>
+                </div>
+                <div class="flex items-center gap-4 rounded-xl border border-base-300 bg-base-100 px-4 py-4">
+                  <div class="flex-1">
+                    <div class="text-sm font-semibold">Email me a daily summary of new ideas</div>
+                    <div class="mt-0.5 text-xs leading-relaxed text-base-content/65">
+                      One email a day to {@current_scope.user.email} listing ideas other people posted here. Nothing on days without any. Other members choose for themselves.
+                    </div>
+                  </div>
+                  <label style="cursor:pointer;">
+                    <input
+                      type="checkbox"
+                      id="idea-summary-email-toggle"
+                      phx-click="toggle_idea_summary_email"
+                      checked={idea_summary_email?(@members, @current_scope)}
+                      class="toggle toggle-primary"
+                    />
+                  </label>
+                </div>
+              </div>
+
               <%!-- RE523 — owner-only, outside the phx-change form, shown whether or not public_enabled is on --%>
               <div :if={@board_owner?} id="blocked-people" class="mt-7">
                 <label class="text-xs font-semibold text-base-content/80">Blocked people</label>
@@ -1522,6 +1554,14 @@ defmodule HamacaWeb.BoardSettingsLive do
     end
   end
 
+  # RE533 — personal, so not in the read-only guard: it flips the viewer's own membership flag.
+  def handle_event("toggle_idea_summary_email", _params, socket) do
+    %{board: board, members: members, current_scope: scope} = socket.assigns
+    enabled = !idea_summary_email?(members, scope)
+    {:ok, _} = Boards.set_idea_summary_email(scope.user, board.slug, enabled)
+    {:noreply, assign_members(socket)}
+  end
+
   def handle_event("save_board_name", %{"board" => %{"name" => _} = params}, socket) do
     case Boards.update_board(socket.assigns.board, Map.take(params, ["name"])) do
       {:ok, board} ->
@@ -2461,6 +2501,14 @@ defmodule HamacaWeb.BoardSettingsLive do
   end
 
   defp mine?(%Membership{user_id: user_id}, scope), do: user_id == scope.user.id
+
+  # The viewer's own daily idea-summary switch (RE533), read from the loaded members.
+  defp idea_summary_email?(members, scope) do
+    case Enum.find(members, &mine?(&1, scope)) do
+      %Membership{idea_summary_email: enabled} -> enabled
+      nil -> false
+    end
+  end
 
   # RE523 — the owner's Blocked people list; everyone else gets `[]` (and never sees the block).
   defp assign_blocks(%{assigns: %{board_owner?: true, board: board}} = socket),

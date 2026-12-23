@@ -49,7 +49,9 @@ sets by `Schemas.BillingPaymentAttempt`, whose `open_statuses/0` (pending · unk
 "at most one open attempt per account" subset, and the notice kinds by
 `Schemas.BillingNotice.kinds/0` — one `billing_notices` row per email sent, the unique index
 `billing_notices_once` on `(billing_account_id, kind, period_key)` making each email
-once-per-period. The promo refusal row (RE462) is owned by
+once-per-period. The daily idea-summary email (RE533) follows the same pattern: one
+`idea_summaries` row per member, board and summary date, made once-only by the unique index
+`idea_summaries_once` on `(board_id, user_id, summary_date)`. The promo refusal row (RE462) is owned by
 `Hamaca.Billing.promo_refusals/0`, listed in the order `Hamaca.Billing.redeem_code/3` checks them —
 first match wins, so an account that already holds a code is `already_redeemed` whatever it typed.
 The admin rows (RE463) are the superadmin's side panel on `/admin/users`: each admin action

@@ -53,7 +53,9 @@ Two scope decisions (2026-10-25):
       host, so installed runners, old app builds, Stripe and in-flight sign-ins keep working.
 - [x] Announcement dropped. Only a couple of people use the board.
 - [ ] When mail is turned on: add hamaca.app as the Resend sending domain, put its SPF, DKIM and
-      DMARC records in Porkbun DNS, and set `MAIL_FROM=…@hamaca.app`.
+      DMARC records in Porkbun DNS, and set `MAIL_FROM=…@hamaca.app` and
+      `MAIL_NOREPLY_FROM=no-reply@hamaca.app` (the sender of idea summaries; it falls back to
+      `MAIL_FROM` when unset).
 
 ## Phases 2–6: cards on the RE board (Backlog)
 

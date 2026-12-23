@@ -38,6 +38,7 @@ defmodule Schemas do
       HarnessUsage.Recheck,
       HarnessUsage.Rule,
       HarnessUsage.Window,
+      IdeaSummary,
       Membership,
       NodeExecution,
       NodeJob,
