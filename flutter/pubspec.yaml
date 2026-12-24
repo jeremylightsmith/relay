@@ -57,6 +57,8 @@ dependencies:
   sign_in_with_apple: ^8.2.0
   # RE106: SHA-256 of the Apple sign-in nonce (was transitive; imported directly now).
   crypto: ^3.0.7
+  # RE534: offline vs. server failure, and retry on reconnect (embedded pages).
+  connectivity_plus: ^7.3.2
 
 dev_dependencies:
   flutter_test:

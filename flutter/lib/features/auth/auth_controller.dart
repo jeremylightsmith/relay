@@ -19,6 +19,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../config.dart';
 import '../board/board_prefs.dart';
+import '../board/board_stage_memory.dart';
 import '../board/last_place.dart';
 import '../boards/current_board.dart';
 import '../push/push_service.dart';
@@ -85,7 +86,7 @@ class AuthState {
   /// RE532: signed in on a stored session the launch could not verify, because
   /// `/api/auth/native/me` was unreachable (no answer at all, not a rejection).
   /// The router treats it as [signedIn], so a cold launch still reaches the
-  /// remembered card — which then says `Couldn't open REF` instead of bouncing
+  /// remembered card — which then says `Couldn't load REF` instead of bouncing
   /// to Welcome. There is no [token] yet: [AuthController.reverify] fetches one
   /// once the server is back (card Retry, and any `/api/all` call made without
   /// a token), and signs out if the server then rejects the session.
@@ -196,7 +197,7 @@ class AuthController extends Notifier<AuthState> {
     } catch (e) {
       // We couldn't ask. Keep the cookie — a flaky network must not sign the user
       // out — and stay signed in, unverified (RE532): the launch still reaches
-      // the remembered card, which says it couldn't open rather than showing
+      // the remembered card, which says it couldn't load rather than showing
       // Welcome. reverify() asks again once the server is back.
       debugPrint('[auth] session verify failed: $e');
       if (!_awaitingVerify) return;
@@ -398,6 +399,7 @@ class AuthController extends Notifier<AuthState> {
     await _store.clear();
     await ref.read(boardPrefsProvider).clear();
     await ref.read(lastPlaceProvider.notifier).forget();
+    await ref.read(boardStageMemoryProvider.notifier).clear();
     try {
       await iaw.CookieManager.instance().deleteAllCookies();
     } catch (e) {

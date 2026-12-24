@@ -2,15 +2,18 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:relay_mobile/api/api_client.dart';
+import 'package:relay_mobile/app/launch_restorer.dart';
+import 'package:relay_mobile/app/messenger.dart';
 import 'package:relay_mobile/app/router.dart';
-import 'package:relay_mobile/app/tabs.dart';
 import 'package:relay_mobile/features/auth/auth_controller.dart';
 import 'package:relay_mobile/features/board/board_prefs.dart';
 import 'package:relay_mobile/features/board/board_screen.dart';
+import 'package:relay_mobile/features/board/board_stage_memory.dart';
 import 'package:relay_mobile/features/board/last_place.dart';
 import 'package:relay_mobile/features/boards/boards_repository.dart';
 import 'package:relay_mobile/features/boards/current_board.dart';
@@ -68,7 +71,64 @@ void main() {
     expect(js, contains('callHandler("${BoardScreen.stageMissingHandler}"'));
   });
 
-  group('onStageChanged (RE452)', () {
+  test('9 · the ready bridge name matches the BoardPager hook (RE534)', () {
+    expect(BoardScreen.boardReadyHandler, 'relayBoardReady');
+    final js = File('../assets/js/hooks/board_pager.js').readAsStringSync();
+    expect(js, contains('callHandler("${BoardScreen.boardReadyHandler}"'));
+  });
+
+  test('9a · only a 4xx on the board page itself means the board is gone', () {
+    bool dead(bool mainFrame, int status, String path) =>
+        BoardScreen.isDeadBoard(
+          mainFrame: mainFrame,
+          status: status,
+          path: path,
+        );
+
+    expect(dead(true, 404, '/board/relay'), isTrue);
+    expect(dead(true, 403, '/board/relay'), isTrue);
+    // A server hiccup must not forget the user's board.
+    expect(dead(true, 502, '/board/relay'), isFalse);
+    expect(dead(false, 404, '/board/relay'), isFalse);
+    expect(dead(true, 404, '/cards/RE1'), isFalse);
+  });
+
+  group('BoardPageDriver (RE534)', () {
+    test('loads the board where it is now, in the same webview', () async {
+      final webView = _FakeWebView();
+      var stage = 20;
+      var remounts = 0;
+      final driver = BoardPageDriver(
+        webView,
+        reloadUrl: () => 'https://r.test/board/relay?embed=1&stage=$stage',
+        remount: () => remounts++,
+      );
+
+      stage = 30;
+      await driver.reload();
+
+      expect(webView.loaded, ['https://r.test/board/relay?embed=1&stage=30']);
+      expect(remounts, 0);
+    });
+
+    // Android: a webview whose renderer is gone can't be used again (RE517).
+    test('replaces a webview whose renderer is gone', () async {
+      final webView = _FakeWebView();
+      var remounts = 0;
+      final driver = BoardPageDriver(
+        webView,
+        reloadUrl: () => 'https://r.test/board/relay?embed=1',
+        remount: () => remounts++,
+      )..rendererGone = true;
+
+      await driver.reload();
+
+      expect(remounts, 1);
+      expect(webView.loaded, isEmpty);
+    });
+  });
+
+  group('onStageChanged (RE534)', () {
     late WidgetRef ref;
     late ProviderContainer container;
 
@@ -78,6 +138,9 @@ void main() {
           overrides: [
             boardPrefsProvider.overrideWithValue(InMemoryBoardPrefs('relay')),
             lastPlaceStoreProvider.overrideWithValue(InMemoryLastPlaceStore()),
+            boardStageStoreProvider.overrideWithValue(
+              InMemoryBoardStageStore(),
+            ),
           ],
           child: Consumer(
             builder: (context, r, _) {
@@ -91,58 +154,101 @@ void main() {
         tester.element(find.byType(Consumer)),
       );
       await container.read(currentBoardProvider.notifier).ready;
-      await container.read(lastPlaceProvider.notifier).ready;
+      await container.read(boardStageMemoryProvider.notifier).ready;
     }
 
-    LastPlace? place() => container.read(lastPlaceProvider).place;
+    BoardStageEntry? remembered(String slug) =>
+        container.read(boardStageMemoryProvider).forBoard(slug);
 
-    testWidgets('records the current board\'s stage page', (tester) async {
+    testWidgets('16 · records the current board\'s stage page into its '
+        'memory', (tester) async {
       await pumpRef(tester);
 
       BoardScreen.onStageChanged(ref, {
         'board': 'relay',
-        'stage_id': 12,
+        'stage_id': 20,
         'stage_name': 'Spec',
       });
 
-      expect(
-        place(),
-        const LastPlace(tab: AppTab.board, stageId: 12, stageName: 'Spec'),
-      );
+      expect(remembered('relay'), (stageId: 20, stageName: 'Spec'));
     });
 
-    testWidgets('ignores another board, a missing id and a non-numeric id', (
-      tester,
-    ) async {
+    testWidgets('16 · ignores another board, a missing name, a missing id and '
+        'a non-numeric id', (tester) async {
       await pumpRef(tester);
-      BoardScreen.onStageChanged(ref, {
-        'board': 'relay',
-        'stage_id': 12,
-        'stage_name': 'Spec',
-      });
-      final before = place();
 
       for (final payload in <Map<dynamic, dynamic>>[
-        {'board': 'other', 'stage_id': 13, 'stage_name': 'Code'},
+        {'board': 'mkt', 'stage_id': 20, 'stage_name': 'Spec'},
+        {'board': 'relay', 'stage_id': 20},
         {'board': 'relay', 'stage_name': 'Code'},
         {'board': 'relay', 'stage_id': 'x', 'stage_name': 'Code'},
       ]) {
         BoardScreen.onStageChanged(ref, payload);
-        expect(place(), before, reason: '$payload');
+        expect(
+          container.read(boardStageMemoryProvider).stages,
+          isEmpty,
+          reason: '$payload',
+        );
       }
     });
 
-    testWidgets('accepts a numeric-string stage id', (tester) async {
+    testWidgets('16 · accepts a numeric-string stage id', (tester) async {
       await pumpRef(tester);
 
       BoardScreen.onStageChanged(ref, {
         'board': 'relay',
-        'stage_id': '14',
-        'stage_name': 'Code',
+        'stage_id': '20',
+        'stage_name': 'Spec',
       });
 
-      expect(place()?.stageId, 14);
-      expect(place()?.stageName, 'Code');
+      expect(remembered('relay'), (stageId: 20, stageName: 'Spec'));
+    });
+  });
+
+  group('initialStageId (RE534)', () {
+    test('13 · an explicit stage wins, else the remembered one, else none', () {
+      const spec = (stageId: 20, stageName: 'Spec');
+      expect(BoardScreen.initialStageId(explicit: 12, remembered: spec), 12);
+      expect(BoardScreen.initialStageId(remembered: spec), 20);
+      expect(BoardScreen.initialStageId(), isNull);
+    });
+  });
+
+  group('StageMissingArm (RE534)', () {
+    const spec = (stageId: 20, stageName: 'Spec');
+
+    test('14 · toasts the remembered stage once', () {
+      final arm = StageMissingArm.forOpen(remembered: spec);
+      expect(
+        arm.take(20, suppressed: false),
+        'The Spec stage no longer exists',
+      );
+      expect(arm.take(20, suppressed: false), isNull);
+    });
+
+    test('14 · another stage disarms it without a toast', () {
+      final arm = StageMissingArm.forOpen(remembered: spec);
+      expect(arm.take(21, suppressed: false), isNull);
+      expect(arm.take(20, suppressed: false), isNull);
+    });
+
+    test('14 · a card toast suppresses it', () {
+      final arm = StageMissingArm.forOpen(remembered: spec);
+      expect(arm.take(20, suppressed: true), isNull);
+    });
+
+    test('15 · an explicit stage other than the remembered one has no name to '
+        'toast', () {
+      final arm = StageMissingArm.forOpen(explicit: 12, remembered: spec);
+      expect(arm.take(12, suppressed: false), isNull);
+    });
+
+    test('15 · an explicit stage that is the remembered one toasts', () {
+      final arm = StageMissingArm.forOpen(explicit: 20, remembered: spec);
+      expect(
+        arm.take(20, suppressed: false),
+        'The Spec stage no longer exists',
+      );
     });
   });
 
@@ -151,7 +257,9 @@ void main() {
       WidgetTester tester, {
       WidgetBuilder? boardBody,
       AuthController Function()? auth,
+      Map<String, BoardStageEntry>? stages,
     }) async {
+      final messenger = GlobalKey<ScaffoldMessengerState>();
       final router = buildRouter(
         boardBodyBuilder:
             boardBody ??
@@ -163,10 +271,22 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            boardsRepositoryProvider.overrideWithValue(FakeBoardsRepository()),
+            boardsRepositoryProvider.overrideWithValue(
+              FakeBoardsRepository(
+                boards: [
+                  makeBoard('relay'),
+                  makeBoard('mkt'),
+                  makeBoard('new'),
+                ],
+              ),
+            ),
             boardPrefsProvider.overrideWithValue(InMemoryBoardPrefs('relay')),
             feedRepositoryProvider.overrideWithValue(FakeFeedRepository()),
             lastPlaceStoreProvider.overrideWithValue(InMemoryLastPlaceStore()),
+            boardStageStoreProvider.overrideWithValue(
+              InMemoryBoardStageStore(stages),
+            ),
+            scaffoldMessengerKeyProvider.overrideWithValue(messenger),
             authTokenProvider.overrideWithValue('relayu_test'),
             authProvider.overrideWith(
               auth ??
@@ -175,12 +295,24 @@ void main() {
                   ),
             ),
           ],
-          child: MaterialApp.router(routerConfig: router),
+          child: MaterialApp.router(
+            routerConfig: router,
+            scaffoldMessengerKey: messenger,
+          ),
         ),
       );
       await tester.pumpAndSettle();
+      // The app's gated redirect holds the splash until the memory is read;
+      // this bare router does not, so wait for it here.
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(MaterialApp)),
+      );
+      await container.read(boardStageMemoryProvider.notifier).ready;
       return router;
     }
+
+    ProviderContainer containerOf(WidgetTester tester) =>
+        ProviderScope.containerOf(tester.element(find.byType(MaterialApp)));
 
     int? stageIdAt(WidgetTester tester) =>
         tester.widget<BoardScreen>(find.byType(BoardScreen)).stageId;
@@ -277,96 +409,82 @@ void main() {
       },
     );
 
-    // RE532 acceptance: an offline restore failed the board's load under the
-    // card; Back to board then showed a solid white tab.
-    testWidgets(
-      'a board that failed to load under a card reloads when revealed',
-      (tester) async {
-        final router = await pumpRouter(tester);
-        router.go('/board?stage=12');
-        await tester.pumpAndSettle();
-        final state = boardState(tester);
-        unawaited(
-          router.push(
-            BoardScreen.cardPathForTap({'ref': 'MA3', 'board': 'relay'})!,
-          ),
-        );
-        await tester.pumpAndSettle();
+    testWidgets('17 · each board opens on its own remembered stage, a board '
+        'never opened on its first', (tester) async {
+      final router = await pumpRouter(
+        tester,
+        stages: {
+          'relay': (stageId: 20, stageName: 'Spec'),
+          'mkt': (stageId: 7, stageName: 'Doing'),
+        },
+      );
+      final boards = containerOf(tester).read(currentBoardProvider.notifier);
 
-        state.mainFrameFailed();
-        await tester.pump();
-        expect(state.reloads, 0, reason: 'not while a card covers it');
-
-        router.pop();
-        await tester.pumpAndSettle();
-
-        expect(state.reloads, 1);
-        expect(state.loadFailed, isFalse);
-        expect(find.byKey(const Key('board_load_error')), findsNothing);
-      },
-    );
-
-    testWidgets(
-      'a board opened offline says it could not load, and Retry reloads it',
-      (tester) async {
-        final auth = FakeAuthController(
-          const AuthState(status: AuthStatus.signedIn, offline: true),
-        );
-        final router = await pumpRouter(tester, auth: () => auth);
-        router.go('/board');
-        await tester.pumpAndSettle();
-        final state = boardState(tester);
-
-        state.mainFrameFailed();
-        await tester.pump();
-        expect(find.byKey(const Key('board_load_error')), findsOneWidget);
-        expect(find.text("Couldn't load the board"), findsOneWidget);
-
-        await tester.tap(find.byKey(const Key('board_load_retry')));
-        await tester.pump();
-
-        expect(state.reloads, 1);
-        expect(auth.reverifyCalls, 1, reason: 'Retry re-verifies the session');
-        expect(find.byKey(const Key('board_load_error')), findsNothing);
-      },
-    );
-
-    testWidgets('an offline session that re-verifies reloads a failed board', (
-      tester,
-    ) async {
-      final auth = ScriptedAuthController();
-      final router = await pumpRouter(tester, auth: () => auth);
       router.go('/board');
       await tester.pumpAndSettle();
-      final state = boardState(tester);
-      auth.resolve(const AuthState(status: AuthStatus.signedIn, offline: true));
-      await tester.pump();
+      expect(boardState(tester).openedStageId, 20);
 
-      state.mainFrameFailed();
-      await tester.pump();
-      expect(state.reloads, 0);
+      await boards.switchTo('mkt');
+      await tester.pumpAndSettle();
+      expect(boardState(tester).openedStageId, 7);
 
-      auth.resolve(const AuthState(status: AuthStatus.signedIn));
-      await tester.pump();
+      await boards.switchTo('new');
+      await tester.pumpAndSettle();
+      expect(boardState(tester).openedStageId, isNull);
 
-      expect(state.reloads, 1);
-      expect(state.loadFailed, isFalse);
+      await boards.switchTo('relay');
+      await tester.pumpAndSettle();
+      expect(boardState(tester).openedStageId, 20);
     });
 
-    testWidgets('a healthy board is not reloaded on reveal', (tester) async {
-      final router = await pumpRouter(tester);
+    testWidgets(
+      '18 · an explicit ?stage= wins, and belongs only to the board it '
+      'was opened on',
+      (tester) async {
+        final router = await pumpRouter(
+          tester,
+          stages: {'relay': (stageId: 20, stageName: 'Spec')},
+        );
+
+        router.go('/board?stage=12');
+        await tester.pumpAndSettle();
+        expect(boardState(tester).openedStageId, 12);
+
+        await containerOf(
+          tester,
+        ).read(currentBoardProvider.notifier).switchTo('mkt');
+        await tester.pumpAndSettle();
+
+        expect(
+          router.routerDelegate.currentConfiguration.uri.toString(),
+          '/board',
+        );
+        expect(boardState(tester).openedStageId, isNull);
+      },
+    );
+
+    testWidgets('19 · a missing remembered stage toasts once', (tester) async {
+      final router = await pumpRouter(
+        tester,
+        stages: {'relay': (stageId: 20, stageName: 'Spec')},
+      );
       router.go('/board');
       await tester.pumpAndSettle();
-      final state = boardState(tester);
-      unawaited(
-        router.push(
-          BoardScreen.cardPathForTap({'ref': 'MA3', 'board': 'relay'})!,
+      final ref = tester.element(find.byType(BoardScreen)) as WidgetRef;
+      final arm = boardState(tester).stageMissingArm;
+
+      BoardScreen.onStageMissing(ref, arm, {'stage_id': 20});
+      BoardScreen.onStageMissing(ref, arm, {'stage_id': 20});
+      await tester.pump();
+
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(LaunchRestorer.toastKey),
+          matching: find.text('The Spec stage no longer exists'),
         ),
+        findsOneWidget,
       );
-      await tester.pumpAndSettle();
-      router.pop();
-      await tester.pumpAndSettle();
-      expect(state.reloads, 0);
     });
 
     testWidgets('a non-integer or missing stage is null', (tester) async {
@@ -624,4 +742,17 @@ class _MountCounterState extends State<_MountCounter> {
   @override
   Widget build(BuildContext context) =>
       const Text('board body', key: Key('stub_board_body'));
+}
+
+/// Records what the board's driver loads.
+class _FakeWebView extends Fake implements InAppWebViewController {
+  final loaded = <String>[];
+
+  @override
+  Future<void> loadUrl({
+    required URLRequest urlRequest,
+    @Deprecated('Use `allowingReadAccessTo` instead')
+    Uri? iosAllowingReadAccessTo,
+    WebUri? allowingReadAccessTo,
+  }) async => loaded.add('${urlRequest.url}');
 }

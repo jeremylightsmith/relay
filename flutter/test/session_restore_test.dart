@@ -10,6 +10,7 @@ import 'package:relay_mobile/features/auth/http_providers.dart';
 import 'package:relay_mobile/features/auth/session_store.dart';
 import 'package:relay_mobile/app/tabs.dart';
 import 'package:relay_mobile/features/board/board_prefs.dart';
+import 'package:relay_mobile/features/board/board_stage_memory.dart';
 import 'package:relay_mobile/features/board/last_place.dart';
 import 'package:relay_mobile/features/boards/current_board.dart';
 import 'package:relay_mobile/features/push/push_platform.dart';
@@ -26,6 +27,7 @@ ProviderContainer containerWith({
   required HttpClientAdapter adapter,
   BoardPrefs? boardPrefs,
   LastPlaceStore? lastPlace,
+  BoardStageStore? stages,
   PushPlatform? pushPlatform,
 }) {
   final container = ProviderContainer(
@@ -34,6 +36,9 @@ ProviderContainer containerWith({
       boardPrefsProvider.overrideWithValue(boardPrefs ?? InMemoryBoardPrefs()),
       lastPlaceStoreProvider.overrideWithValue(
         lastPlace ?? InMemoryLastPlaceStore(),
+      ),
+      boardStageStoreProvider.overrideWithValue(
+        stages ?? InMemoryBoardStageStore(),
       ),
       pushPlatformProvider.overrideWithValue(
         pushPlatform ?? FakePushPlatform(),
@@ -348,12 +353,7 @@ void main() {
   });
 
   group('the last place (RE452)', () {
-    const place = LastPlace(
-      tab: AppTab.board,
-      stageId: 5,
-      stageName: 'Spec',
-      cardRef: 'RE1',
-    );
+    const place = LastPlace(tab: AppTab.board, cardRef: 'RE1');
 
     test('signing out forgets it, launch place included', () async {
       final lastPlace = InMemoryLastPlaceStore(place);
@@ -392,6 +392,47 @@ void main() {
         container.read(lastPlaceProvider.notifier).takeLaunchPlace(),
         isNull,
       );
+    });
+  });
+
+  group('every board\'s remembered stage (RE534)', () {
+    InMemoryBoardStageStore twoBoards() => InMemoryBoardStageStore({
+      'relay': (stageId: 20, stageName: 'Spec'),
+      'mkt': (stageId: 7, stageName: 'Doing'),
+    });
+
+    test('25 · signing out clears every board\'s stage', () async {
+      final stages = twoBoards();
+      final container = containerWith(
+        store: InMemorySessionStore('cookie-value'),
+        adapter: StubAdapter(body: {'success': true, 'user': _user}),
+        stages: stages,
+      );
+      await restore(container);
+      await container.read(boardStageMemoryProvider.notifier).ready;
+
+      await container.read(authProvider.notifier).signOut();
+
+      expect(stages.stages, isEmpty);
+      expect(container.read(boardStageMemoryProvider).stages, isEmpty);
+    });
+
+    test('25 · a stored cookie that /me rejects clears them too', () async {
+      final stages = twoBoards();
+      final container = containerWith(
+        store: InMemorySessionStore('stale-cookie'),
+        adapter: StubAdapter(
+          statusCode: 401,
+          body: {'success': false, 'error': 'Not signed in'},
+        ),
+        stages: stages,
+      );
+
+      final state = await restore(container);
+
+      expect(state.status, AuthStatus.signedOut);
+      expect(stages.stages, isEmpty);
+      expect(container.read(boardStageMemoryProvider).stages, isEmpty);
     });
   });
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -12,6 +13,7 @@ import 'package:relay_mobile/app/tabs.dart';
 import 'package:relay_mobile/features/auth/auth_controller.dart';
 import 'package:relay_mobile/features/board/board_prefs.dart';
 import 'package:relay_mobile/features/board/board_screen.dart';
+import 'package:relay_mobile/features/board/board_stage_memory.dart';
 import 'package:relay_mobile/features/board/last_place.dart';
 import 'package:relay_mobile/features/boards/boards_repository.dart';
 import 'package:relay_mobile/features/boards/current_board.dart';
@@ -40,12 +42,10 @@ const _signedIn = AuthState(
 );
 
 /// The remembered Board-tab card most scenarios restore.
-const _specCard = LastPlace(
-  tab: AppTab.board,
-  stageId: 20,
-  stageName: 'Spec',
-  cardRef: 'RE440',
-);
+const _specCard = LastPlace(tab: AppTab.board, cardRef: 'RE440');
+
+/// The relay board's remembered stage (RE534).
+const _relayOnSpec = {'relay': (stageId: 20, stageName: 'Spec')};
 
 Map<String, dynamic> _cardBody({
   bool archived = false,
@@ -72,6 +72,10 @@ class _Launch {
   final ProviderContainer container;
   final InMemoryLastPlaceStore store;
 
+  /// The stage the Board tab's current body was opened on.
+  int? openedStageId(WidgetTester tester) =>
+      tester.state<BoardScreenState>(find.byType(BoardScreen)).openedStageId;
+
   Uri get location =>
       container.read(routerProvider).routerDelegate.currentConfiguration.uri;
 }
@@ -84,6 +88,8 @@ Future<_Launch> _pumpLaunch(
   Map<String, dynamic>? coldNotification,
   FakeBoardsRepository? boards,
   FakeIconBadge? iconBadge,
+  Map<String, BoardStageEntry>? stages,
+  BoardStageStore? stageStore,
 }) async {
   final auth = ScriptedAuthController();
   final platform = FakePushPlatform()..initial = coldNotification;
@@ -104,6 +110,9 @@ Future<_Launch> _pumpLaunch(
           prefs ?? InMemoryBoardPrefs('relay'),
         ),
         lastPlaceStoreProvider.overrideWithValue(store),
+        boardStageStoreProvider.overrideWithValue(
+          stageStore ?? InMemoryBoardStageStore(stages),
+        ),
         boardsRepositoryProvider.overrideWithValue(
           boards ??
               FakeBoardsRepository(
@@ -156,6 +165,23 @@ bool _sawCard(List<RequestOptions> requests, String ref) => requests.any(
 WidgetRef _boardRef(WidgetTester tester) =>
     tester.element(find.byType(BoardScreen)) as WidgetRef;
 
+/// The board's pager reporting `relayStageMissing {stage_id}` — through the
+/// board's own arm, as its JS handler does.
+void _stageMissing(WidgetTester tester, int stageId) =>
+    BoardScreen.onStageMissing(
+      _boardRef(tester),
+      tester.state<BoardScreenState>(find.byType(BoardScreen)).stageMissingArm,
+      {'stage_id': stageId},
+    );
+
+/// Holds the stage memory's launch read until the test releases it.
+class _HeldStageStore extends InMemoryBoardStageStore {
+  final gate = Completer<Map<String, BoardStageEntry>>();
+
+  @override
+  Future<Map<String, BoardStageEntry>> read() => gate.future;
+}
+
 void _dismissToasts(_Launch launch) => launch.container
     .read(scaffoldMessengerKeyProvider)
     .currentState!
@@ -194,19 +220,19 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
-  testWidgets('3 · a remembered stage page reopens the Board tab on it', (
-    tester,
-  ) async {
+  testWidgets('3 · the Board tab reopens on the board\'s remembered stage '
+      '(20)', (tester) async {
     final launch = await _pumpLaunch(
       tester,
-      place: const LastPlace(tab: AppTab.board, stageId: 30, stageName: 'Code'),
+      place: const LastPlace(tab: AppTab.board),
+      stages: _relayOnSpec,
     );
 
     launch.auth.resolve(_signedIn);
     await tester.pumpAndSettle();
 
-    expect(launch.location.toString(), '/board?stage=30');
-    expect(tester.widget<BoardScreen>(find.byType(BoardScreen)).stageId, 30);
+    expect(launch.location.toString(), '/board');
+    expect(launch.openedStageId(tester), 20);
     expect(find.byType(SnackBar), findsNothing);
   });
 
@@ -329,18 +355,20 @@ void main() {
     expect(launch.store.place?.cardRef, isNull);
   });
 
-  testWidgets('7 · a deleted card falls back to the remembered stage with a '
-      'toast', (tester) async {
+  testWidgets('7 · a deleted card falls back to the board\'s remembered stage '
+      '(21) with a toast', (tester) async {
     final launch = await _pumpLaunch(
       tester,
       place: _specCard,
+      stages: _relayOnSpec,
       adapter: StubAdapter(statusCode: 404),
     );
 
     launch.auth.resolve(_signedIn);
     await tester.pumpAndSettle();
 
-    expect(launch.location.toString(), '/board?stage=20');
+    expect(launch.location.toString(), '/board');
+    expect(launch.openedStageId(tester), 20);
     expect(find.byType(CardScreen), findsNothing);
     expect(
       find.descendant(
@@ -357,6 +385,7 @@ void main() {
     final launch = await _pumpLaunch(
       tester,
       place: _specCard,
+      stages: _relayOnSpec,
       adapter: HangingAdapter(),
     );
 
@@ -376,7 +405,8 @@ void main() {
 
     CardScreen.navBack(launch.container.read(routerProvider));
     await tester.pumpAndSettle();
-    expect(launch.location.toString(), '/board?stage=20');
+    expect(launch.location.toString(), '/board');
+    expect(launch.openedStageId(tester), 20);
   });
 
   testWidgets('8 · a body it cannot read opens the card unverified, like '
@@ -504,16 +534,19 @@ void main() {
     expect(launch.location.toString(), '/choose-board');
   });
 
-  testWidgets('13 · a missing restored stage toasts once', (tester) async {
+  testWidgets('13 · a missing remembered stage toasts once (22)', (
+    tester,
+  ) async {
     final launch = await _pumpLaunch(
       tester,
-      place: const LastPlace(tab: AppTab.board, stageId: 20, stageName: 'Spec'),
+      place: const LastPlace(tab: AppTab.board),
+      stages: _relayOnSpec,
     );
     launch.auth.resolve(_signedIn);
     await tester.pumpAndSettle();
-    expect(launch.location.toString(), '/board?stage=20');
+    expect(launch.location.toString(), '/board');
 
-    BoardScreen.onStageMissing(_boardRef(tester), {'stage_id': 20});
+    _stageMissing(tester, 20);
     await tester.pumpAndSettle();
 
     expect(
@@ -526,18 +559,41 @@ void main() {
 
     _dismissToasts(launch);
     await tester.pumpAndSettle();
-    BoardScreen.onStageMissing(_boardRef(tester), {'stage_id': 20});
+    _stageMissing(tester, 20);
     await tester.pumpAndSettle();
 
     expect(find.byType(SnackBar), findsNothing);
   });
 
-  testWidgets('14 · card and stage both gone: only the card\'s toast', (
+  testWidgets('14 · card and stage both gone: only the card\'s toast (22)', (
     tester,
   ) async {
     final launch = await _pumpLaunch(
       tester,
       place: _specCard,
+      stages: _relayOnSpec,
+      adapter: StubAdapter(statusCode: 404),
+    );
+    launch.auth.resolve(_signedIn);
+    await tester.pumpAndSettle();
+    expect(find.text('RE440 was deleted'), findsOneWidget);
+    expect(launch.container.read(launchRestorerProvider).cardToasted, isTrue);
+
+    _dismissToasts(launch);
+    await tester.pumpAndSettle();
+    _stageMissing(tester, 20);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.text('The Spec stage no longer exists'), findsNothing);
+  });
+
+  testWidgets('14 · an archived card and its gone stage: only the card\'s '
+      'toast', (tester) async {
+    final launch = await _pumpLaunch(
+      tester,
+      place: _specCard,
+      stages: _relayOnSpec,
       adapter: StubAdapter(body: _cardBody(archived: true)),
     );
     launch.auth.resolve(_signedIn);
@@ -546,11 +602,10 @@ void main() {
 
     _dismissToasts(launch);
     await tester.pumpAndSettle();
-    BoardScreen.onStageMissing(_boardRef(tester), {'stage_id': 20});
+    _stageMissing(tester, 20);
     await tester.pumpAndSettle();
 
     expect(find.byType(SnackBar), findsNothing);
-    expect(find.text('The Spec stage no longer exists'), findsNothing);
   });
 
   testWidgets('15 · an in-session ?stage= never toasts', (tester) async {
@@ -560,53 +615,73 @@ void main() {
 
     launch.container.read(routerProvider).go('/board?stage=20');
     await tester.pumpAndSettle();
-    BoardScreen.onStageMissing(_boardRef(tester), {'stage_id': 20});
+    _stageMissing(tester, 20);
     await tester.pumpAndSettle();
 
     expect(find.byType(SnackBar), findsNothing);
   });
 
-  testWidgets('15 · a stage-missing for another stage than the restored one '
+  testWidgets('15 · a stage-missing for another stage than the remembered one '
       'never toasts', (tester) async {
     final launch = await _pumpLaunch(
       tester,
-      place: const LastPlace(tab: AppTab.board, stageId: 20, stageName: 'Spec'),
+      place: const LastPlace(tab: AppTab.board),
+      stages: _relayOnSpec,
     );
     launch.auth.resolve(_signedIn);
     await tester.pumpAndSettle();
 
-    BoardScreen.onStageMissing(_boardRef(tester), {'stage_id': 99});
+    _stageMissing(tester, 99);
     await tester.pumpAndSettle();
 
     expect(find.byType(SnackBar), findsNothing);
   });
 
-  testWidgets('15 · a board switch after a stage restore drops the stage and '
-      'never toasts about it', (tester) async {
+  testWidgets('15 · a board switch to a board with no remembered stage never '
+      'toasts about the old one (23)', (tester) async {
     final launch = await _pumpLaunch(
       tester,
-      place: const LastPlace(tab: AppTab.board, stageId: 20, stageName: 'Spec'),
+      place: const LastPlace(tab: AppTab.board),
+      stages: _relayOnSpec,
     );
     launch.auth.resolve(_signedIn);
     await tester.pumpAndSettle();
-    expect(launch.location.toString(), '/board?stage=20');
+    expect(launch.openedStageId(tester), 20);
 
     // The Board tab's switcher: switchTo only, no navigation of its own.
     await launch.container.read(currentBoardProvider.notifier).switchTo('mkt');
     await tester.pumpAndSettle();
 
-    // Stage ids are global: the old board's stage must not ride onto this one.
     expect(launch.location.toString(), '/board');
-    expect(
-      tester.widget<BoardScreen>(find.byType(BoardScreen)).stageId,
-      isNull,
-    );
+    expect(launch.openedStageId(tester), isNull);
 
     // Even if the new board's pager reports the old id missing, no toast.
-    BoardScreen.onStageMissing(_boardRef(tester), {'stage_id': 20});
+    _stageMissing(tester, 20);
     await tester.pumpAndSettle();
 
     expect(find.byType(SnackBar), findsNothing);
+  });
+
+  testWidgets('24 · the splash holds until the stage memory is read', (
+    tester,
+  ) async {
+    final stageStore = _HeldStageStore();
+    final launch = await _pumpLaunch(
+      tester,
+      place: const LastPlace(tab: AppTab.settings),
+      stageStore: stageStore,
+    );
+
+    launch.auth.resolve(_signedIn);
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(launch.location.toString(), '/splash');
+
+    stageStore.gate.complete(const {});
+    await tester.pumpAndSettle();
+
+    expect(launch.location.toString(), '/settings');
   });
 
   testWidgets('16 · the push board-switch toast still shows through the shared '

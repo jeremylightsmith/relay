@@ -17,6 +17,29 @@ void main() {
     expect(scheme.secondary, const Color(0xFF9074E9));
   });
 
+  // An embedded page's loading cover must not change the screen's tone when the page takes over.
+  test(
+    'the embedded page colours are the web base-100 and base-300 (RE534)',
+    () {
+      final light = RelayTheme.light.colorScheme;
+      expect(light.surfaceBright, const Color(0xFFFFFFFF)); // oklch(1 0 0)
+      expect(
+        light.surfaceContainerHighest,
+        const Color(0xFFE2E5E9),
+      ); // oklch(0.92 0.006 255)
+
+      final dark = RelayTheme.dark.colorScheme;
+      expect(
+        dark.surfaceBright,
+        const Color(0xFF1E252E),
+      ); // oklch(0.26 0.02 255)
+      expect(
+        dark.surfaceContainerHighest,
+        const Color(0xFF313942),
+      ); // oklch(0.34 0.02 255)
+    },
+  );
+
   test('semantic baton tokens are exposed for downstream cards', () {
     expect(RelayTheme.relayHuman, RelayTheme.relayHumanLight);
     expect(RelayTheme.relayAI, RelayTheme.relayAILight);

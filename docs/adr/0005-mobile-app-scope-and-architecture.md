@@ -47,8 +47,10 @@ ADR fixes what belongs on the phone and which parts of it are native. The design
 - **Layer 1 — Native (Flutter, iOS-first):** push and its onboarding, sign-in (Google, Sign in
   with Apple, and a review-only email sign-in), the tab bar and navigation, the Needs-you inbox,
   the review approve/reject bar and the reject note, the answer stepper, voice dictation, the
-  new-card sheet, the board switcher (list, star, mute), and settings (including Delete account
-  and its confirm page, RE509). The email sign-in (RE511) exists because App Store Guideline 2.1
+  new-card sheet, the board switcher (list, star, mute), settings (including Delete account
+  and its confirm page, RE509), and the host chrome around each embedded page: a loading outline,
+  a minimal top bar and a can't-load screen with Retry (RE534). This is chrome, not a
+  re-implemented content surface. The email sign-in (RE511) exists because App Store Guideline 2.1
   requires App Review to reach the main features: it covers a single env-allowlisted account
   (`DEMO_LOGIN_EMAIL` / `DEMO_LOGIN_PASSWORD`), and its endpoint is 404 when those are
   unconfigured.

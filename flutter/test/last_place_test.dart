@@ -31,23 +31,37 @@ class _SlowStore extends InMemoryLastPlaceStore {
 void main() {
   group('LastPlace', () {
     test('round-trips through JSON with the exact keys', () {
-      const place = LastPlace(
-        tab: AppTab.board,
-        stageId: 12,
-        stageName: 'Spec',
-        cardRef: 'RE440',
-      );
+      const place = LastPlace(tab: AppTab.board, cardRef: 'RE440');
 
       final json = place.toJson();
 
-      expect(json, {
-        'tab': 'board',
-        'stage_id': 12,
-        'stage_name': 'Spec',
-        'card_ref': 'RE440',
-      });
+      expect(json, {'tab': 'board', 'card_ref': 'RE440'});
       expect(LastPlace.fromJson(json), place);
       expect(LastPlace.fromJson(json).hashCode, place.hashCode);
+    });
+
+    test('10 · fromJson reads an RE452 stage as the legacy stage, and toJson '
+        'never writes it back', () {
+      final place = LastPlace.fromJson({
+        'tab': 'board',
+        'stage_id': 5,
+        'stage_name': 'Spec',
+        'card_ref': 'RE1',
+      });
+
+      expect(
+        place,
+        const LastPlace(
+          tab: AppTab.board,
+          cardRef: 'RE1',
+          legacyStage: (stageId: 5, stageName: 'Spec'),
+        ),
+      );
+      expect(place!.toJson(), {'tab': 'board', 'card_ref': 'RE1'});
+      expect(
+        LastPlace.fromJson({'tab': 'board', 'stage_id': '5'})!.legacyStage,
+        isNull,
+      );
     });
 
     test('fromJson rejects anything without a known tab', () {
@@ -63,7 +77,7 @@ void main() {
 
     test('fromJson reads a wrong-typed optional field as null', () {
       expect(
-        LastPlace.fromJson({'tab': 'settings', 'stage_id': 'x'}),
+        LastPlace.fromJson({'tab': 'settings', 'card_ref': 7}),
         const LastPlace(tab: AppTab.settings),
       );
     });
@@ -77,7 +91,7 @@ void main() {
       // swallow the error — a storage hiccup means "nothing remembered".
       final store = SecureLastPlaceStore();
 
-      await store.write(const LastPlace(tab: AppTab.board, stageId: 1));
+      await store.write(const LastPlace(tab: AppTab.board, cardRef: 'RE1'));
       expect(await store.read(), isNull);
       await store.clear();
     },
@@ -104,33 +118,9 @@ void main() {
       expect(controller.takeLaunchPlace(), isNull);
     });
 
-    test(
-      'recordStage with nothing remembered lands on the Board tab',
-      () async {
-        final store = InMemoryLastPlaceStore();
-        final c = containerWith(store);
-        await c.read(lastPlaceProvider.notifier).ready;
-
-        await c.read(lastPlaceProvider.notifier).recordStage(7, 'Code');
-
-        const expected = LastPlace(
-          tab: AppTab.board,
-          stageId: 7,
-          stageName: 'Code',
-        );
-        expect(c.read(lastPlaceProvider).place, expected);
-        expect(store.place, expected);
-      },
-    );
-
-    test('each mutation keeps exactly what it should', () async {
+    test('11 · each mutation keeps exactly what it should', () async {
       final store = InMemoryLastPlaceStore(
-        const LastPlace(
-          tab: AppTab.board,
-          stageId: 7,
-          stageName: 'Code',
-          cardRef: 'RE1',
-        ),
+        const LastPlace(tab: AppTab.board, cardRef: 'RE1'),
       );
       final c = containerWith(store);
       final controller = c.read(lastPlaceProvider.notifier);
@@ -138,29 +128,12 @@ void main() {
       LastPlace? place() => c.read(lastPlaceProvider).place;
 
       await controller.recordTab(AppTab.needsYou);
-      expect(
-        place(),
-        const LastPlace(tab: AppTab.needsYou, stageId: 7, stageName: 'Code'),
-      );
+      expect(place(), const LastPlace(tab: AppTab.needsYou));
 
       await controller.recordBoardCard('RE2');
-      expect(
-        place(),
-        const LastPlace(
-          tab: AppTab.board,
-          stageId: 7,
-          stageName: 'Code',
-          cardRef: 'RE2',
-        ),
-      );
+      expect(place(), const LastPlace(tab: AppTab.board, cardRef: 'RE2'));
 
       await controller.forgetCard();
-      expect(
-        place(),
-        const LastPlace(tab: AppTab.board, stageId: 7, stageName: 'Code'),
-      );
-
-      await controller.forgetBoardPosition();
       expect(place(), const LastPlace(tab: AppTab.board));
       expect(store.place, const LastPlace(tab: AppTab.board));
 
@@ -169,14 +142,48 @@ void main() {
       expect(store.place, isNull);
     });
 
+    test('keeps an RE452 stage aside, hands it out once, and rewrites the '
+        'stored place without it', () async {
+      final store = InMemoryLastPlaceStore(
+        const LastPlace(
+          tab: AppTab.board,
+          cardRef: 'RE1',
+          legacyStage: (stageId: 5, stageName: 'Spec'),
+        ),
+      );
+      final c = containerWith(store);
+      final controller = c.read(lastPlaceProvider.notifier);
+      await controller.ready;
+      const plain = LastPlace(tab: AppTab.board, cardRef: 'RE1');
+
+      expect(c.read(lastPlaceProvider).place, plain);
+      expect(controller.takeLaunchPlace(), plain);
+      expect(controller.takeLegacyStage(), (stageId: 5, stageName: 'Spec'));
+      await pumpEventQueue();
+      expect(store.place, plain);
+      expect(controller.takeLegacyStage(), isNull);
+    });
+
+    test('forget drops the RE452 stage too', () async {
+      final store = InMemoryLastPlaceStore(
+        const LastPlace(
+          tab: AppTab.board,
+          legacyStage: (stageId: 5, stageName: 'Spec'),
+        ),
+      );
+      final c = containerWith(store);
+      final controller = c.read(lastPlaceProvider.notifier);
+      await controller.ready;
+
+      await controller.forget();
+
+      expect(controller.takeLegacyStage(), isNull);
+      expect(store.place, isNull);
+    });
+
     test('a write made before the launch read lands wins over it, but the '
         'launch place is still what was read', () async {
-      const stored = LastPlace(
-        tab: AppTab.board,
-        stageId: 3,
-        stageName: 'Spec',
-        cardRef: 'RE9',
-      );
+      const stored = LastPlace(tab: AppTab.board, cardRef: 'RE9');
       final store = _SlowStore(stored);
       final c = containerWith(store);
       final controller = c.read(lastPlaceProvider.notifier);
@@ -194,12 +201,7 @@ void main() {
       'forget before the launch read lands drops the launch place',
       () async {
         final store = _SlowStore(
-          const LastPlace(
-            tab: AppTab.board,
-            stageId: 3,
-            stageName: 'Spec',
-            cardRef: 'RE9',
-          ),
+          const LastPlace(tab: AppTab.board, cardRef: 'RE9'),
         );
         final c = containerWith(store);
         final controller = c.read(lastPlaceProvider.notifier);

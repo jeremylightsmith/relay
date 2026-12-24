@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:relay_mobile/app/router.dart';
 import 'package:relay_mobile/features/auth/auth_controller.dart';
 import 'package:relay_mobile/features/board/board_prefs.dart';
+import 'package:relay_mobile/features/board/board_stage_memory.dart';
 import 'package:relay_mobile/features/board/last_place.dart';
 import 'package:relay_mobile/features/card/card_screen.dart';
 import 'package:relay_mobile/features/push/push_prefs.dart';
@@ -38,6 +39,7 @@ Future<(ScriptedAuthController, FakePushPlatform)> pumpLaunch(
         // The launch holds the splash until the last place is read (RE452), and
         // the Keychain channel never answers under fake async — like BoardPrefs.
         lastPlaceStoreProvider.overrideWithValue(InMemoryLastPlaceStore()),
+        boardStageStoreProvider.overrideWithValue(InMemoryBoardStageStore()),
         authProvider.overrideWith(() => auth),
         pushPlatformProvider.overrideWithValue(platform),
         // /push-permission gates itself on the OS status + deferral (RLY-84 §1).

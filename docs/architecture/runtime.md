@@ -187,47 +187,93 @@ tracked as a separate follow-up.
 
 ### On-device state (mobile app)
 
-The Flutter app keeps three Keychain items (`flutter_secure_storage`, `first_unlock`), each
+The Flutter app keeps four Keychain items (`flutter_secure_storage`, `first_unlock`), each
 behind a store interface with an in-memory test double:
 
 | Item | Key | Store | Holds |
 | --- | --- | --- | --- |
 | Session cookie | `relay_session_cookie` | `SessionStore` | the `_hamaca_key` cookie the launch-time `/me` verify restores and slides |
 | Last board | `relay_last_board_slug` | `BoardPrefs` | the current board's slug (RLY-95 / RE376) |
-| Last place | `relay_last_place` | `LastPlaceStore` | one JSON place (RE452): the tab, the Board tab's stage page, and a card opened from the Board tab (`back=Board`) — written by `LastPlaceTracker` from the router delegate, read once at launch through `LastPlaceController.takeLaunchPlace/0` |
+| Last place | `relay_last_place` | `LastPlaceStore` | one JSON place (RE452): the tab and a card opened from the Board tab (`back=Board`) — written by `LastPlaceTracker` from the router delegate, read once at launch through `LastPlaceController.takeLaunchPlace/0` |
+| Board stages | `relay_board_stages` | `BoardStageStore` | slug → `{stage_id, stage_name}`, one entry per board (RE534, `BoardStageMemory`) — written on every accepted `relayStageChanged` (which the pager holds until its `?stage=` restore has run), never expires |
 
-All three are cleared on sign-out and on a dead session (`AuthController._clearSession`).
-Switching to a different board, or clearing it, forgets the last place's stage and card but
-keeps its tab.
+All four are cleared on sign-out and on a dead session (`AuthController._clearSession`).
+Switching to a different board, or clearing it, forgets only the last place's remembered card;
+each board reopens on its own remembered stage. `BoardScreen` opens a board on an explicit
+`?stage=` (only for the board the screen first opened), else that board's remembered stage, else
+its first page — from the Board tab, the board switcher and a cold launch alike. A last place an
+RE452 build stored with a `stage_id`/`stage_name` is migrated once: `BoardStageMemory` adopts it
+for the current board (never over an entry that board already has) through
+`LastPlaceController.takeLegacyStage/0`, which rewrites the stored place without the stage.
 
-On a cold launch the router's redirect holds the splash until the board and the last place are
-read, then reopens the place through `LaunchRestorer` (`flutter/lib/app/launch_restorer.dart`); a
+On a cold launch the router's redirect holds the splash until the board, the last place and
+every board's stage are read, then reopens the place through `LaunchRestorer` (`flutter/lib/app/launch_restorer.dart`); a
 pending push tap wins, and an interactive sign-in still primes push permission. A remembered card
 is checked with `GET /api/all/cards/:ref?board=<slug>` (3 s bound). If it's live, it reopens silently
 over its current stage. If it was archived, the board opens on the card's stage with the toast
-`<REF> was archived`; a 404 opens the remembered stage with `<REF> was deleted`. On a timeout or
+`<REF> was archived`; a 404 opens the board on its remembered stage with `<REF> was deleted`. A
+remembered Board tab without a card opens plain `/board`, on the board's remembered stage. On a timeout or
 any other failure, the card opens unverified. The check also returns the card's stage `column`
 (`[{ref, kind}]`, `Hamaca.Cards.nav_column/2` — the same list the board's card-tap bridge sends,
 RE532), which the app uses for the restored card's ‹ ›: the card is pushed with that column as
 its `CardNavContext` (the route's `extra`, as a board tap does), so it also gets the review walk.
 An older server that sends no `column` (or an unverified open) leaves ‹ › inert. The card screen
-never shows a blank page while its webview loads (`CardLoadController`): a native header and
-`Opening <REF>…` cover the body until the main frame's `onLoadStop`. A main-frame error (ignoring
-iOS's cancelled navigations), a main-frame HTTP status ≥ 400, or 15 s with no load
-(`CardScreen.loadTimeout`, unrelated to the 3 s check) shows `Couldn't open <REF>` with Retry
-(reload the card URL) and Back to board (pop, else the Board tab). When the launch-time
-`/api/auth/native/me` verify gets no answer at all (server unreachable, not a rejection),
-`AuthController` keeps the stored session and lands `signedIn` with `offline: true` and no
-bearer (RE532), so the launch still reaches the remembered card and its `Couldn't open <REF>`
-instead of Welcome. `AuthController.reverify()` (one shared round-trip) re-runs the verify once
-the server is back: from Retry, and from `ApiClient`'s bearer interceptor on any `/api/all` call
-made without a token (the review bar, the inbox). A 2xx gives the session its token; a rejection
-signs out as on launch. A restored stage the board no longer has
-(`relayStageMissing`) toasts `The <Stage> stage no longer exists`, once, and never after a card
-toast. A restored card puts the board webview *under* the pushed card, where the pager's one-shot
-`?stage=` scroll runs with no real layout and drifts. So `BoardScreen` drops `relayStageChanged`
-while a pushed route covers the board, and when the board is revealed it asks the pager to re-show
-the last page seen on screen (else the requested stage) with the `relay:show-stage` window event.
+never shows a blank page while its webview loads (see "Embedded page load states" below). When the
+launch-time `/api/auth/native/me` verify gets no answer at all (server unreachable, not a
+rejection), `AuthController` keeps the stored session and lands `signedIn` with `offline: true`
+and no bearer (RE532), so the launch still reaches the remembered card and its `Couldn't load
+<REF>` instead of Welcome. `AuthController.reverify()` (one shared round-trip) re-runs the verify
+once the server is back: whenever a failed card or board load is retried, and from `ApiClient`'s bearer
+interceptor on any `/api/all` call made without a token (the review bar, the inbox). A 2xx gives
+the session its token; a rejection signs out as on launch. A remembered (or restored) stage the
+board no longer has (`relayStageMissing`) toasts `The <Stage> stage no longer exists`, once per
+opened board (`StageMissingArm`), and never after a launch card toast. An in-session `?stage=` for
+another stage has no name and never toasts. A restored card puts the board webview *under* the
+pushed card, where the pager's one-shot `?stage=` scroll runs with no real layout and drifts. So
+`BoardScreen` drops `relayStageChanged` while a pushed route covers the board, and when the board
+is revealed it asks the pager to re-show the last page seen on screen (else the requested stage)
+with the `relay:show-stage` window event. A board whose load failed under the card loads again when
+revealed instead, on that same stage.
+
+**Embedded page load states (RE534).** `EmbeddedPageHost` (`flutter/lib/app/embedded_page_host.dart`)
+covers an embedded page's webview until the page is ready, following an
+`EmbeddedPageLoadController`: `loading → ready | failed(offline|server|gone)`. While `loading`, the cover is
+a grey outline under a minimal native top bar; when `failed`, it is the shared can't-load screen
+(`EmbeddedLoadFailure`) with Retry, except on `gone`. The card uses it (`CardScreen`): Approve, Reject and the PR chip
+are disabled while it loads and gone when it can't load. Ready comes only from the page's own bridge
+call, never from `onLoadStop`: `relayPageReady` for the card, sent once per LiveView mount by the
+drawer's `.NativePageReady` hook once the card's body has loaded (its `data-body-loading` turns
+`false`, which a failed body load also does, so the skeletons are never what the cover reveals), and `relayBoardReady` for the board (below). The cover only overlays the
+webview, which stays painted at full size: hidden with `Opacity(0)`, iOS suspends the page's animation
+frames and it never says it is ready. The cover is drawn in the web's `base-100`/`base-300`
+(`RelayTheme`'s `surfaceBright`/`surfaceContainerHighest`), so the screen keeps its tone at the swap. Both ready calls
+wait for a second animation frame: the first one's callbacks run before it is painted, and iOS would
+uncover the page's previous frame (for a board, its first stage). A page that stays silent for 10 s (`EmbeddedPageLoad.timeout`), a
+main-frame error (ignoring iOS's cancelled navigations) or a main-frame HTTP status ≥ 500 fails the
+load. A main-frame 4xx is each screen's own: on the card (`CardScreen.onHttpError`; `/cards/:ref` answers
+404 for a deleted or inaccessible card) it fails at once as `gone`, which says so, has no Retry and never
+loads again by itself; the board's is below. `NetworkStatus` (`connectivity_plus`) tells offline from a server that
+isn't answering. An offline failure retries by itself when the connection returns — at once the first
+time, then 5 s apart (`EmbeddedPageLoad.autoRetryDelay`) while those retries keep failing offline, since
+the plugin reports the current status on every listen; a server failure retries on Retry or when the app
+is reopened. A killed web content process reloads on the same card, and because iOS doesn't always
+report one, a ready page is probed whenever the app resumes: no answer within 1 s
+(`EmbeddedPageLoad.probeTimeout`), or an empty body, counts as killed. The card reloads by remounting
+its webview (`CardScreen.webViewKey/1`, RE517), since a dead one can't be reused.
+
+The board uses it too (`BoardScreen`), with one load per opened board, so a board switch covers the new
+board until it is ready. `relayBoardReady` (`{board, stage_id}`) is sent once per `BoardPager` mount,
+after the pager has restored the `?stage=` page (or found it missing), so the board appears already on
+its stage and the first stage never shows on the way; a call that names another board is ignored. The
+pager also holds `relayStageChanged` until that restore, then reports the stage it landed on (the first
+one, after `relayStageMissing`, when the id is gone), so an interrupted load never overwrites the
+remembered stage with the first. `relayBoardReady`
+doesn't wait for a frame in a hidden document (a board loading under a pushed card), where
+none runs. While it loads or when it can't, `BoardLoadingHeader` shows the board's name + `▾`, which
+opens the board switcher, over `BoardSkeleton` or `Couldn't load this board`; the tab bar is outside
+the cover and always works. Only a main-frame 4xx on `/board/<slug>` forgets the board and goes to
+Choose a board (`BoardScreen.isDeadBoard`); a 5xx is a failed load and keeps it. A reload loads the
+board's latest stage in the same webview, except after Android's renderer is gone, which remounts it.
 
 ## PubSub topics
 

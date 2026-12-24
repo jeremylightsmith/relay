@@ -4,15 +4,23 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:relay_mobile/app/tabs.dart';
 import 'package:relay_mobile/features/board/board_prefs.dart';
+import 'package:relay_mobile/features/board/board_stage_memory.dart';
 import 'package:relay_mobile/features/board/last_place.dart';
 import 'package:relay_mobile/features/boards/current_board.dart';
 
-ProviderContainer containerWith(BoardPrefs prefs, {LastPlaceStore? lastPlace}) {
+ProviderContainer containerWith(
+  BoardPrefs prefs, {
+  LastPlaceStore? lastPlace,
+  BoardStageStore? stages,
+}) {
   final c = ProviderContainer(
     overrides: [
       boardPrefsProvider.overrideWithValue(prefs),
       lastPlaceStoreProvider.overrideWithValue(
         lastPlace ?? InMemoryLastPlaceStore(),
+      ),
+      boardStageStoreProvider.overrideWithValue(
+        stages ?? InMemoryBoardStageStore(),
       ),
     ],
   );
@@ -104,22 +112,24 @@ void main() {
     },
   );
 
-  group('the remembered board position (RE452)', () {
-    const position = LastPlace(
-      tab: AppTab.board,
-      stageId: 5,
-      stageName: 'Spec',
-      cardRef: 'MKT-1',
-    );
+  group('the remembered board position (RE534)', () {
+    const position = LastPlace(tab: AppTab.board, cardRef: 'MKT-1');
+    const mktStage = (stageId: 5, stageName: 'Spec');
 
     Future<ProviderContainer> onMkt(InMemoryLastPlaceStore store) async {
-      final c = containerWith(InMemoryBoardPrefs('mkt'), lastPlace: store);
+      final c = containerWith(
+        InMemoryBoardPrefs('mkt'),
+        lastPlace: store,
+        stages: InMemoryBoardStageStore({'mkt': mktStage}),
+      );
       await c.read(currentBoardProvider.notifier).ready;
       await c.read(lastPlaceProvider.notifier).ready;
+      await c.read(boardStageMemoryProvider.notifier).ready;
       return c;
     }
 
-    test('switching to a different board forgets the stage and card', () async {
+    test('12 · switching to a different board forgets only the card — the '
+        'board keeps its stage', () async {
       final store = InMemoryLastPlaceStore(position);
       final c = await onMkt(store);
 
@@ -130,9 +140,10 @@ void main() {
         const LastPlace(tab: AppTab.board),
       );
       expect(store.place, const LastPlace(tab: AppTab.board));
+      expect(c.read(boardStageMemoryProvider).forBoard('mkt'), mktStage);
     });
 
-    test('switching to the same board keeps them', () async {
+    test('12 · switching to the same board keeps the card', () async {
       final store = InMemoryLastPlaceStore(position);
       final c = await onMkt(store);
 
@@ -142,18 +153,22 @@ void main() {
       expect(store.place, position);
     });
 
-    test('clearing the board forgets the stage and card', () async {
-      final store = InMemoryLastPlaceStore(position);
-      final c = await onMkt(store);
+    test(
+      '12 · clearing the board forgets the card and keeps the stage',
+      () async {
+        final store = InMemoryLastPlaceStore(position);
+        final c = await onMkt(store);
 
-      await c.read(currentBoardProvider.notifier).clear();
+        await c.read(currentBoardProvider.notifier).clear();
 
-      expect(
-        c.read(lastPlaceProvider).place,
-        const LastPlace(tab: AppTab.board),
-      );
-      expect(store.place, const LastPlace(tab: AppTab.board));
-    });
+        expect(
+          c.read(lastPlaceProvider).place,
+          const LastPlace(tab: AppTab.board),
+        );
+        expect(store.place, const LastPlace(tab: AppTab.board));
+        expect(c.read(boardStageMemoryProvider).forBoard('mkt'), mktStage);
+      },
+    );
   });
 
   group('reconcile', () {

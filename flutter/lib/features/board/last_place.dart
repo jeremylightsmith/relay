@@ -1,8 +1,10 @@
 // RE452: where the user was, so a cold launch can put them back there. One
-// remembered place per install — the tab, the Board tab's stage page and a card
-// opened from the Board tab — kept in the Keychain beside RLY-95's BoardPrefs and
-// cleared with it on sign-out. This file only *records* it; the launch restore
-// reads it back through [LastPlaceController.takeLaunchPlace].
+// remembered place per install — the tab and a card opened from the Board tab —
+// kept in the Keychain beside RLY-95's BoardPrefs and cleared with it on
+// sign-out. This file only *records* it; the launch restore reads it back
+// through [LastPlaceController.takeLaunchPlace]. The Board tab's stage is each
+// board's own now (RE534, BoardStageMemory); a stored RE452 stage is handed
+// over once through [LastPlaceController.takeLegacyStage].
 import 'dart:async';
 import 'dart:convert';
 
@@ -13,29 +15,23 @@ import 'package:go_router/go_router.dart';
 
 import '../../app/tabs.dart';
 import '../card/card_screen.dart';
+import 'board_stage_memory.dart';
 
-/// The one remembered place: [tab], the Board tab's stage page
-/// ([stageId]/[stageName]) and a card opened from the Board tab ([cardRef]).
+/// The one remembered place: [tab] and a card opened from the Board tab
+/// ([cardRef]).
 @immutable
 class LastPlace {
-  const LastPlace({
-    required this.tab,
-    this.stageId,
-    this.stageName,
-    this.cardRef,
-  });
+  const LastPlace({required this.tab, this.cardRef, this.legacyStage});
 
   final AppTab tab;
-  final int? stageId;
-  final String? stageName;
   final String? cardRef;
 
-  Map<String, Object?> toJson() => {
-    'tab': tab.name,
-    'stage_id': stageId,
-    'stage_name': stageName,
-    'card_ref': cardRef,
-  };
+  /// The stage an RE452 build stored on the place, read once so
+  /// [BoardStageMemory] can adopt it for the current board (RE534). Parsed by
+  /// [fromJson], never written by [toJson].
+  final BoardStageEntry? legacyStage;
+
+  Map<String, Object?> toJson() => {'tab': tab.name, 'card_ref': cardRef};
 
   /// Null for anything that is not a map with a known `tab` name — a stored
   /// value from some other build must degrade to "nothing remembered". A
@@ -50,23 +46,19 @@ class LastPlace {
       return value is T ? value : null;
     }
 
+    final stageId = field<int>('stage_id');
+    final stageName = field<String>('stage_name');
     return LastPlace(
       tab: tab,
-      stageId: field<int>('stage_id'),
-      stageName: field<String>('stage_name'),
       cardRef: field<String>('card_ref'),
+      legacyStage: stageId == null || stageName == null
+          ? null
+          : (stageId: stageId, stageName: stageName),
     );
   }
 
-  LastPlace _copy({
-    AppTab? tab,
-    int? Function()? stageId,
-    String? Function()? stageName,
-    String? Function()? cardRef,
-  }) => LastPlace(
+  LastPlace _copy({AppTab? tab, String? Function()? cardRef}) => LastPlace(
     tab: tab ?? this.tab,
-    stageId: stageId == null ? this.stageId : stageId(),
-    stageName: stageName == null ? this.stageName : stageName(),
     cardRef: cardRef == null ? this.cardRef : cardRef(),
   );
 
@@ -74,15 +66,14 @@ class LastPlace {
   bool operator ==(Object other) =>
       other is LastPlace &&
       other.tab == tab &&
-      other.stageId == stageId &&
-      other.stageName == stageName &&
-      other.cardRef == cardRef;
+      other.cardRef == cardRef &&
+      other.legacyStage == legacyStage;
 
   @override
-  int get hashCode => Object.hash(tab, stageId, stageName, cardRef);
+  int get hashCode => Object.hash(tab, cardRef, legacyStage);
 
   @override
-  String toString() => 'LastPlace(${toJson()})';
+  String toString() => 'LastPlace(${toJson()}, legacyStage: $legacyStage)';
 }
 
 /// The last place, persisted across launches.
@@ -196,12 +187,17 @@ class LastPlaceController extends Notifier<LastPlaceState> {
   /// the snapshot.
   bool _launchPlaceDropped = false;
 
+  /// The RE452 stage the launch read found, kept aside — the state's place
+  /// never carries it — and handed out once by [takeLegacyStage].
+  BoardStageEntry? _legacyStage;
+
   @override
   LastPlaceState build() {
     _ready = Completer<void>();
     _touched = false;
     _launchPlace = null;
     _launchPlaceDropped = false;
+    _legacyStage = null;
     _restore();
     return const LastPlaceState();
   }
@@ -213,15 +209,33 @@ class LastPlaceController extends Notifier<LastPlaceState> {
   Future<void> get ready => _ready.future;
 
   Future<void> _restore() async {
-    final place = await _store.read();
+    final read = await _store.read();
     if (!ref.mounted) return;
-    if (!_launchPlaceDropped) _launchPlace = place;
+    // The state and the launch snapshot never carry the RE452 stage.
+    final place = read == null
+        ? null
+        : LastPlace(tab: read.tab, cardRef: read.cardRef);
+    if (!_launchPlaceDropped) {
+      _launchPlace = place;
+      _legacyStage = read?.legacyStage;
+    }
     if (!_touched) state = LastPlaceState(place: place, restored: true);
     _markReady();
   }
 
   void _markReady() {
     if (!_ready.isCompleted) _ready.complete();
+  }
+
+  /// The RE452 stage the launch read found — once, for [BoardStageMemory] to
+  /// adopt. Taking it rewrites the stored place, so the Keychain drops the
+  /// stage. Null on every later call, and null if [forget] ran first.
+  BoardStageEntry? takeLegacyStage() {
+    final stage = _legacyStage;
+    _legacyStage = null;
+    final place = state.place;
+    if (stage != null && place != null) unawaited(_store.write(place));
+    return stage;
   }
 
   /// The place read at launch — once. Null on every later call, and null if
@@ -243,8 +257,7 @@ class LastPlaceController extends Notifier<LastPlaceState> {
     }
   }
 
-  /// The user is on [tab]. The stage belongs to the Board tab and is kept; the
-  /// card is not (they left it).
+  /// The user is on [tab]. The card is not kept (they left it).
   Future<void> recordTab(AppTab tab) {
     final current = state.place;
     return _set(
@@ -264,16 +277,6 @@ class LastPlaceController extends Notifier<LastPlaceState> {
     );
   }
 
-  /// The Board tab's pager settled on a stage page.
-  Future<void> recordStage(int stageId, String stageName) {
-    final current = state.place;
-    return _set(
-      current == null
-          ? LastPlace(tab: AppTab.board, stageId: stageId, stageName: stageName)
-          : current._copy(stageId: () => stageId, stageName: () => stageName),
-    );
-  }
-
   /// Drop the remembered card, keep the rest.
   Future<void> forgetCard() {
     final current = state.place;
@@ -281,23 +284,11 @@ class LastPlaceController extends Notifier<LastPlaceState> {
     return _set(current._copy(cardRef: () => null));
   }
 
-  /// Drop the Board tab's stage and card (a board switch); keep the tab.
-  Future<void> forgetBoardPosition() {
-    final current = state.place;
-    if (current == null) return _set(null);
-    return _set(
-      current._copy(
-        stageId: () => null,
-        stageName: () => null,
-        cardRef: () => null,
-      ),
-    );
-  }
-
   /// Forget everything, the launch snapshot included (sign-out, dead session).
   Future<void> forget() {
     _launchPlace = null;
     _launchPlaceDropped = true;
+    _legacyStage = null;
     return _set(null);
   }
 }

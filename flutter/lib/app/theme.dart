@@ -122,6 +122,23 @@ class RelayTheme {
     0xFF13161B,
   ); // PR icon tile  (oklch 0.2 0.01 260)
 
+  // --- Embedded page (RE534) — the web page's own background and line colours ---
+  // The `--color-base-100` / `--color-base-300` of each theme in `assets/css/app.css`. The
+  // scheme's `surfaceBright` / `surfaceContainerHighest`, which the cover over a loading page
+  // is drawn in, so the screen keeps its tone when the page takes over.
+  static const Color relayPageLight = Color(
+    0xFFFFFFFF,
+  ); // base-100 (oklch 1 0 0)
+  static const Color relayPageDark = Color(
+    0xFF1E252E,
+  ); //  base-100 (oklch 0.26 0.02 255)
+  static const Color relayPageLineLight = Color(
+    0xFFE2E5E9,
+  ); // base-300 (oklch 0.92 0.006 255)
+  static const Color relayPageLineDark = Color(
+    0xFF313942,
+  ); //  base-300 (oklch 0.34 0.02 255)
+
   /// Convenience aliases used by downstream feature cards (badges, inbox rows).
   static const Color relayHuman = relayHumanLight;
   static const Color relayAI = relayAILight;
@@ -148,17 +165,29 @@ class RelayTheme {
 
   static ThemeData get light => ThemeData(
     useMaterial3: true,
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: relayHumanLight,
-      brightness: Brightness.light,
-    ).copyWith(primary: relayHumanLight, secondary: relayAILight),
+    colorScheme:
+        ColorScheme.fromSeed(
+          seedColor: relayHumanLight,
+          brightness: Brightness.light,
+        ).copyWith(
+          primary: relayHumanLight,
+          secondary: relayAILight,
+          surfaceBright: relayPageLight,
+          surfaceContainerHighest: relayPageLineLight,
+        ),
   );
 
   static ThemeData get dark => ThemeData(
     useMaterial3: true,
-    colorScheme: ColorScheme.fromSeed(
-      seedColor: relayHumanDark,
-      brightness: Brightness.dark,
-    ).copyWith(primary: relayHumanDark, secondary: relayAIDark),
+    colorScheme:
+        ColorScheme.fromSeed(
+          seedColor: relayHumanDark,
+          brightness: Brightness.dark,
+        ).copyWith(
+          primary: relayHumanDark,
+          secondary: relayAIDark,
+          surfaceBright: relayPageDark,
+          surfaceContainerHighest: relayPageLineDark,
+        ),
   );
 }

@@ -5,19 +5,24 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../app/embedded_load_failure.dart';
+import '../../app/embedded_page_host.dart';
 import '../../app/embedded_webview.dart';
 import '../../app/launch_restorer.dart';
 import '../../app/messenger.dart';
+import '../../app/network_status.dart';
 import '../../app/tabs.dart';
-import '../../app/theme.dart';
 import '../../config.dart';
 import '../auth/auth_controller.dart';
 import '../boards/board_switcher.dart';
 import '../boards/current_board.dart';
 import '../card/card_nav_context.dart';
 import '../card/card_screen.dart';
+import 'board_stage_memory.dart';
 import 'last_place.dart';
 import 'new_card_sheet.dart';
+import 'widgets/board_loading_header.dart';
+import 'widgets/board_skeleton.dart';
 
 /// The Board tab: the **embedded chromeless LiveView board** (RLY-94 · BOARD-01) for
 /// the app-wide **current board** (RE376).
@@ -26,20 +31,41 @@ import 'new_card_sheet.dart';
 /// remembers. The tab loads `/board/<current>?embed=1` and remounts (that is, reloads)
 /// when the current board changes. The embedded header's `<board> ▾` title bridges
 /// out (`relayOpenBoardSwitcher`) to the same native Switch-board sheet the other
-/// tabs use. If the board fails to load (main-frame HTTP ≥ 400: deleted board or
-/// revoked membership), it is forgotten and the app goes to Choose a board.
+/// tabs use. If the board is gone ([isDeadBoard]: deleted, or membership revoked),
+/// it is forgotten and the app goes to Choose a board.
+///
+/// RE534: while the page loads, or when it can't, the board's native name + `▾`
+/// stands over a grey outline or a can't-load screen. The page appears once, when
+/// the pager says it is on its stage ([boardReadyHandler]).
 class BoardScreen extends ConsumerStatefulWidget {
-  const BoardScreen({super.key, this.bodyBuilder, this.stageId});
+  const BoardScreen({
+    super.key,
+    this.bodyBuilder,
+    this.stageId,
+    this.pageLoadFactory,
+  });
 
   /// Overrides the webview body — same test seam as CardScreen.bodyBuilder:
   /// flutter_inappwebview has no host-platform implementation (RLY-81), so
   /// `flutter test` injects a stub. Null means the real webview.
   final WidgetBuilder? bodyBuilder;
 
-  /// The stage page to open on (RE452, `/board?stage=`), or null for the first.
-  /// Only the initial URL carries it: the webview stays keyed by board alone, so
-  /// a different stage never remounts (reloads) the board.
+  /// The stage page to open on (RE452, `/board?stage=`), or null for the
+  /// board's own remembered stage (RE534) — else its first. Only the initial
+  /// URL carries it: the webview stays keyed by board alone, so a different
+  /// stage never remounts (reloads) the board.
   final int? stageId;
+
+  /// Makes the page's load state (RE534), one per opened board — a test seam.
+  /// Null: a real webview starts `loading`, and a stub [bodyBuilder] is `ready`,
+  /// since it has no page to wait for. The screen disposes whatever it gets.
+  @visibleForTesting
+  final EmbeddedPageLoadController Function()? pageLoadFactory;
+
+  /// The JS bridge the pager calls, once per page load, when the board is on the
+  /// stage it opens on and can be shown (board_pager.js, RE534): `{board,
+  /// stage_id}` — the only Dart copy of the name.
+  static const boardReadyHandler = 'relayBoardReady';
 
   /// The JS bridge the embedded header's board title calls (board_pager.js).
   static const openSwitcherHandler = 'relayOpenBoardSwitcher';
@@ -66,27 +92,37 @@ class BoardScreen extends ConsumerStatefulWidget {
   static bool isOnTop(RouteMatchList config) =>
       LastPlaceTracker.topLocation(config).path == AppTab.board.path;
 
-  /// Records a `relayStageChanged` payload as the Board tab's stage — unless it
-  /// is for another board (a stale page) or lacks a usable id or name. `ref` is
-  /// read at call time, so a board switch is never raced by a captured slug.
+  /// Records a `relayStageChanged` payload as the current board's stage
+  /// (RE534) — unless it is for another board (a stale page) or lacks a usable
+  /// id or name. `ref` is read at call time, so a board switch is never raced
+  /// by a captured slug.
   static void onStageChanged(WidgetRef ref, Map<dynamic, dynamic> payload) {
     final stageId = _stageIdOf(payload);
     final stageName = payload['stage_name'];
     if (stageId == null || stageName is! String || stageName.isEmpty) return;
     final slug = ref.read(currentBoardProvider).slug;
     if (slug == null || payload['board'] != slug) return;
-    ref.read(lastPlaceProvider.notifier).recordStage(stageId, stageName);
+    unawaited(
+      ref
+          .read(boardStageMemoryProvider.notifier)
+          .record(slug, stageId, stageName),
+    );
   }
 
-  /// Toasts a `relayStageMissing` payload — only for the stage this launch
-  /// restored, once, and not after a card toast ([LaunchRestorer]). An
-  /// in-session `?stage=` never toasts.
-  static void onStageMissing(WidgetRef ref, Map<dynamic, dynamic> payload) {
+  /// Toasts a `relayStageMissing` payload through the board's [arm] — only for
+  /// the remembered stage it opened on, once, and not after a launch card
+  /// toast ([LaunchRestorer.cardToasted]).
+  static void onStageMissing(
+    WidgetRef ref,
+    StageMissingArm arm,
+    Map<dynamic, dynamic> payload,
+  ) {
     final stageId = _stageIdOf(payload);
     if (stageId == null) return;
-    final message = ref
-        .read(launchRestorerProvider)
-        .stageMissingMessage(stageId);
+    final message = arm.take(
+      stageId,
+      suppressed: ref.read(launchRestorerProvider).cardToasted,
+    );
     if (message == null) return;
     showToast(
       ref.read(scaffoldMessengerKeyProvider),
@@ -105,6 +141,11 @@ class BoardScreen extends ConsumerStatefulWidget {
         : null;
   }
 
+  /// The stage page a board opens on (RE534): an [explicit] `?stage=`, else
+  /// its [remembered] stage, else null (its first page).
+  static int? initialStageId({int? explicit, BoardStageEntry? remembered}) =>
+      explicit ?? remembered?.stageId;
+
   /// The Board tab's URL: [slug], embedded, opening on [stageId] when given.
   static String boardUrl({
     String? baseUrl,
@@ -122,6 +163,16 @@ class BoardScreen extends ConsumerStatefulWidget {
     final match = RegExp(r'^/board/([a-z0-9-]+)$').firstMatch(path);
     return match?.group(1);
   }
+
+  /// Whether a webview HTTP error means the board is gone (deleted, or membership
+  /// revoked), so it must be forgotten: a 4xx on the board page itself. Never a
+  /// 5xx — a server hiccup must not forget the user's board.
+  static bool isDeadBoard({
+    required bool mainFrame,
+    required int status,
+    required String path,
+  }) =>
+      mainFrame && status >= 400 && status < 500 && slugFromPath(path) != null;
 
   /// The JS handler the web card-tap bridge calls (`phx:card-tap` in app.js) — the
   /// only Dart copy of the name. The board and the card host (RE474: a tapped
@@ -229,10 +280,93 @@ class BoardStageGate {
   int? get stageToShow => _seenStageId ?? requestedStageId;
 }
 
+/// The one "The `<stage>` stage no longer exists" toast a board body may show
+/// (RE534), armed when the body opens. The pager reports `relayStageMissing`
+/// once, when the `?stage=` it opened on is not on the board: that toasts only
+/// when it is the stage this body opened on and its name is known — a
+/// remembered stage, never an in-session `?stage=` for some other id.
+class StageMissingArm {
+  StageMissingArm({this._stageId, this._stageName});
+
+  /// Armed for the stage a board opens on ([BoardScreen.initialStageId]),
+  /// named only when that is the [remembered] stage.
+  factory StageMissingArm.forOpen({
+    int? explicit,
+    BoardStageEntry? remembered,
+  }) {
+    final stageId = BoardScreen.initialStageId(
+      explicit: explicit,
+      remembered: remembered,
+    );
+    return StageMissingArm(
+      stageId: stageId,
+      stageName: remembered?.stageId == stageId ? remembered?.stageName : null,
+    );
+  }
+
+  int? _stageId;
+  String? _stageName;
+
+  /// The toast for a `relayStageMissing` of [reportedStageId], or null. The
+  /// first call disarms, whatever it returns; [suppressed] (a card toast
+  /// already explained the restore) silences it.
+  String? take(int reportedStageId, {required bool suppressed}) {
+    final stageId = _stageId;
+    final stageName = _stageName;
+    _stageId = null;
+    _stageName = null;
+    if (reportedStageId != stageId || stageName == null || suppressed) {
+      return null;
+    }
+    return 'The $stageName stage no longer exists';
+  }
+}
+
 class BoardScreenState extends ConsumerState<BoardScreen> {
-  late final BoardStageGate _gate = BoardStageGate(
-    requestedStageId: widget.stageId,
-  );
+  /// Rebuilt per opened board ([_openIfNew]): go_router reuses this State
+  /// across `/board` ↔ `/board?stage=` and across board switches, while the
+  /// webview is keyed per slug.
+  BoardStageGate _gate = BoardStageGate(requestedStageId: null);
+  StageMissingArm _arm = StageMissingArm();
+
+  /// The slug this screen first built a body for — the only one an explicit
+  /// `?stage=` applies to (stage ids are global).
+  String? _firstSlug;
+
+  /// The slug the current body was opened for; null when there is none.
+  String? _openedSlug;
+  int? _openedStageId;
+
+  /// The stage the current board body was opened on.
+  @visibleForTesting
+  int? get openedStageId => _openedStageId;
+
+  @visibleForTesting
+  StageMissingArm get stageMissingArm => _arm;
+
+  /// Opens [slug] when the current body is not already for it: picks the
+  /// stage it opens on, and arms a fresh gate and stage-missing toast for it.
+  /// The memory is `read`, never watched — every swipe records into it.
+  /// Its page's load starts over too (RE534).
+  void _openIfNew(String? slug) {
+    if (slug == _openedSlug) return;
+    _openedSlug = slug;
+    _dropPageLoad();
+    if (slug == null) return;
+    _startPageLoad();
+    _firstSlug ??= slug;
+    final explicit = slug == _firstSlug ? widget.stageId : null;
+    final remembered = ref.read(boardStageMemoryProvider).forBoard(slug);
+    _openedStageId = BoardScreen.initialStageId(
+      explicit: explicit,
+      remembered: remembered,
+    );
+    final visible = _gate.visible;
+    _gate = BoardStageGate(requestedStageId: _openedStageId)
+      ..setVisible(visible);
+    _arm = StageMissingArm.forOpen(explicit: explicit, remembered: remembered);
+  }
+
   GoRouter? _router;
   InAppWebViewController? _controller;
 
@@ -244,48 +378,82 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
   @visibleForTesting
   BoardStageGate get stageGate => _gate;
 
-  /// RE532: the board's main-frame load failed in transport (offline, server
-  /// unreachable) — never an HTTP status, which is the dead-board path. The
-  /// webview is left blank, so the tab shows `Couldn't load the board` with
-  /// Retry, and reloads by itself when revealed or when an offline session
-  /// re-verifies.
-  bool _loadFailed = false;
+  /// The opened board's page load (RE534), owned here; null without a board.
+  EmbeddedPageLoadController? _pageLoad;
 
-  @visibleForTesting
-  bool get loadFailed => _loadFailed;
+  /// Where [_pageLoad] stood when it last changed, to tell a retry (a load that
+  /// follows a failure) from any other load.
+  EmbeddedPageStatus? _lastLoadStatus;
 
-  /// How many times a failed board load was reloaded — the test seam for the
-  /// stubbed body, which has no webview to load.
-  @visibleForTesting
-  int reloads = 0;
+  /// The current webview's driver, and how many webviews replaced a dead one.
+  BoardPageDriver? _driver;
+  int _webViewGeneration = 0;
 
-  /// Records a failed main-frame load (the webview's `onReceivedError`).
-  @visibleForTesting
-  void mainFrameFailed() {
-    if (!mounted || _loadFailed) return;
-    setState(() => _loadFailed = true);
+  bool get _loadFailed => _pageLoad?.value.status == EmbeddedPageStatus.failed;
+
+  void _startPageLoad() {
+    final load =
+        widget.pageLoadFactory?.call() ??
+        EmbeddedPageLoadController(
+          network: ref.read(networkStatusProvider),
+          initial: widget.bodyBuilder == null
+              ? const EmbeddedPageLoad.loading()
+              : const EmbeddedPageLoad.ready(),
+        );
+    _pageLoad = load..addListener(_onPageLoadChanged);
+    _lastLoadStatus = load.value.status;
   }
 
-  /// Loads the board afresh after a failed load — `loadUrl`, not `reload()`:
-  /// after a failed first load there may be no page to reload. An offline
-  /// session re-verifies too (a no-op once it is live).
-  void _reloadBoard() {
-    if (!mounted) return;
-    setState(() => _loadFailed = false);
-    reloads++;
-    unawaited(ref.read(authProvider.notifier).reverify());
-    final controller = _controller;
-    final slug = ref.read(currentBoardProvider).slug;
-    if (controller == null || slug == null) return;
-    unawaited(
-      controller.loadUrl(
-        urlRequest: URLRequest(
-          url: WebUri(
-            BoardScreen.boardUrl(slug: slug, stageId: _gate.stageToShow),
-          ),
-        ),
-      ),
-    );
+  /// Lets go of the previous board's load. The host still listens to it until
+  /// this frame rebuilds it, so it is disposed after.
+  void _dropPageLoad() {
+    final old = _pageLoad?..removeListener(_onPageLoadChanged);
+    _pageLoad = null;
+    if (old == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
+
+  /// A retry — the Retry tap, the connection coming back, the app being reopened
+  /// — also re-verifies a session the launch couldn't (RE532).
+  void _onPageLoadChanged() {
+    final status = _pageLoad?.value.status;
+    final retried =
+        _lastLoadStatus == EmbeddedPageStatus.failed &&
+        status == EmbeddedPageStatus.loading;
+    _lastLoadStatus = status;
+    if (retried) unawaited(ref.read(authProvider.notifier).reverify());
+  }
+
+  /// The URL [slug]'s page opens on, whether first, reloaded or in a fresh
+  /// webview: on the stage last seen — which is the one remembered for it — else
+  /// the one it was opened on.
+  @visibleForTesting
+  String pageUrl(String slug) =>
+      BoardScreen.boardUrl(slug: slug, stageId: _gate.stageToShow);
+
+  /// Handles a [BoardScreen.boardReadyHandler] call: shows the board, unless the
+  /// call is from another board's page (one just switched away from).
+  @visibleForTesting
+  void boardReady(List<dynamic> args) {
+    final payload = args.firstOrNull;
+    final board = payload is Map ? payload['board'] : null;
+    if (board is String && board != _openedSlug) return;
+    _pageLoad?.markReady();
+  }
+
+  /// Handles a [BoardScreen.stageChangedHandler] payload: remembers the showing
+  /// stage page as this board's, so the Board tab, the switcher and a cold launch
+  /// reopen it there (RE452/RE534). Not while a card covers the board: that page
+  /// is not what the user is looking at.
+  @visibleForTesting
+  void stageChanged(Map<dynamic, dynamic> payload) {
+    final stageId = BoardScreen._stageIdOf(payload);
+    if (stageId == null || !_gate.accept(stageId)) return;
+    BoardScreen.onStageChanged(ref, payload);
+  }
+
+  void _remountWebView() {
+    if (mounted) setState(() => _webViewGeneration++);
   }
 
   // Subscribed here, not initState: GoRouter.of needs an inherited lookup.
@@ -306,6 +474,7 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
   @override
   void dispose() {
     _router?.routerDelegate.removeListener(_onRouteChanged);
+    _dropPageLoad();
     super.dispose();
   }
 
@@ -316,10 +485,10 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
     final stageId = _gate.setVisible(
       BoardScreen.isOnTop(router.routerDelegate.currentConfiguration),
     );
-    // RE532: a board whose load failed (a restore under a card, offline) is
-    // blank — revealing it loads it again, on the stage the gate would show.
+    // RE532: a board whose load failed under a card (a restore, offline) loads
+    // again when revealed, on the stage the gate would show.
     if (!wasVisible && _gate.visible && _loadFailed) {
-      _reloadBoard();
+      _pageLoad?.retry();
       return;
     }
     if (stageId == null) return;
@@ -340,6 +509,7 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
   @override
   Widget build(BuildContext context) {
     final slug = ref.watch(currentBoardProvider.select((s) => s.slug));
+    _openIfNew(slug);
     // `?stage=` belongs to the board it was opened on, and stage ids are
     // global: a switch from here drops it, so the new board opens on its first
     // page. This runs inside switchTo, before the remount builds its URL.
@@ -354,7 +524,7 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
     // RE532: an offline session that re-verifies (the server is back) reloads
     // a board that failed to load while it was unreachable.
     ref.listen(authProvider.select((s) => s.offline), (prev, next) {
-      if (prev == true && !next && _loadFailed) _reloadBoard();
+      if (prev == true && !next && _loadFailed) _pageLoad?.retry();
     });
     final builder = widget.bodyBuilder;
 
@@ -371,16 +541,24 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
     } else {
       body = InAppWebView(
         // One key per board: initialUrlRequest only applies on mount, so a
-        // switch has to remount to load the new board.
-        key: ValueKey('board_webview_$slug'),
+        // switch has to remount to load the new board — and so does replacing a
+        // dead webview.
+        key: ValueKey('board_webview_$slug#$_webViewGeneration'),
         initialSettings: embeddedWebViewSettings(),
-        initialUrlRequest: URLRequest(
-          url: WebUri(
-            BoardScreen.boardUrl(slug: slug, stageId: widget.stageId),
-          ),
-        ),
+        initialUrlRequest: URLRequest(url: WebUri(pageUrl(slug))),
         onWebViewCreated: (controller) {
           _controller = controller;
+          final driver = BoardPageDriver(
+            controller,
+            reloadUrl: () => pageUrl(slug),
+            remount: _remountWebView,
+          );
+          _driver = driver;
+          _pageLoad?.attach(driver);
+          controller.addJavaScriptHandler(
+            handlerName: BoardScreen.boardReadyHandler,
+            callback: boardReady,
+          );
           controller.addJavaScriptHandler(
             handlerName: BoardScreen.cardTapHandler,
             callback: (args) => BoardScreen.pushCardTap(context, args),
@@ -407,48 +585,49 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
               if (context.mounted) showBoardSwitcherSheet(context);
             },
           );
-          // RE452 — the pager reports the showing stage page; remember it so a
-          // cold launch reopens the Board tab there. Not while a card covers
-          // the board: that page is not what the user is looking at.
           controller.addJavaScriptHandler(
             handlerName: BoardScreen.stageChangedHandler,
             callback: (args) {
               if (args.isNotEmpty && args.first is Map) {
-                final payload = args.first as Map;
-                final stageId = BoardScreen._stageIdOf(payload);
-                if (stageId == null || !_gate.accept(stageId)) return;
-                BoardScreen.onStageChanged(ref, payload);
+                stageChanged(args.first as Map);
               }
             },
           );
-          // RE452 — `?stage=` named a stage the board no longer has; the
-          // pager fell back to the first page. Say why, if this was a restore.
+          // RE452/RE534 — `?stage=` named a stage the board no longer has;
+          // the pager fell back to the first page. Say why, if it was the
+          // board's remembered stage.
           controller.addJavaScriptHandler(
             handlerName: BoardScreen.stageMissingHandler,
             callback: (args) {
               if (args.isNotEmpty && args.first is Map) {
-                BoardScreen.onStageMissing(ref, args.first as Map);
+                BoardScreen.onStageMissing(ref, _arm, args.first as Map);
               }
             },
           );
         },
-        // RE532: a transport failure (offline, unreachable) leaves the page
-        // blank — record it so the tab offers Retry and reloads when revealed.
+        onWebContentProcessDidTerminate: (_) =>
+            _pageLoad?.onProcessTerminated(),
+        // Handled, or Android would kill the app (RE517).
+        onRenderProcessGone: (_, _) {
+          _driver?.rendererGone = true;
+          _pageLoad?.onProcessTerminated();
+        },
         onReceivedError: (_, request, error) {
-          if (CardScreen.failsLoad(
-            isForMainFrame: request.isForMainFrame,
-            type: error.type,
-          )) {
-            mainFrameFailed();
+          if (request.isForMainFrame == true) {
+            _pageLoad?.onMainFrameError(error.type);
           }
         },
         onReceivedHttpError: (controller, request, errorResponse) {
+          final mainFrame = request.isForMainFrame == true;
           final status = errorResponse.statusCode ?? 0;
-          final deadBoard =
-              request.isForMainFrame == true &&
-              status >= 400 &&
-              BoardScreen.slugFromPath(request.url.path) != null;
-          if (!deadBoard) return;
+          if (!BoardScreen.isDeadBoard(
+            mainFrame: mainFrame,
+            status: status,
+            path: request.url.path,
+          )) {
+            if (mainFrame) _pageLoad?.onMainFrameHttpStatus(status);
+            return;
+          }
           // The current board is gone (deleted / membership revoked): forget it
           // app-wide and choose another, or every launch re-fails.
           ref.read(currentBoardProvider.notifier).clear();
@@ -457,76 +636,41 @@ class BoardScreenState extends ConsumerState<BoardScreen> {
       );
     }
 
+    final load = _pageLoad;
     return Scaffold(
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          body,
-          if (_loadFailed) _BoardLoadError(onRetry: _reloadBoard),
-        ],
-      ),
+      body: load == null
+          ? body
+          : EmbeddedPageHost(
+              controller: load,
+              topBar: const BoardLoadingHeader(),
+              outline: const BoardSkeleton(),
+              failureBuilder: (_, failure, retry) => EmbeddedLoadFailure(
+                title: EmbeddedLoadFailure.boardTitle,
+                failure: failure,
+                onRetry: retry,
+              ),
+              child: body,
+            ),
     );
   }
 }
 
-/// `Couldn't load the board` (RE532): the board's load failed in transport.
-/// Opaque over the blank webview, with Retry — the card's error state, minus
-/// Back to board (this is the board).
-class _BoardLoadError extends StatelessWidget {
-  const _BoardLoadError({required this.onRetry});
+/// The board page's [EmbeddedPageDriver]: it loads the board where it is now, in
+/// the same webview — or, once that webview's renderer is gone (Android), by
+/// [remount]ing, since such a webview can't be used again (RE517).
+@visibleForTesting
+class BoardPageDriver extends InAppWebViewPageDriver {
+  BoardPageDriver(
+    super.controller, {
+    required super.reloadUrl,
+    required this.remount,
+  });
 
-  final VoidCallback onRetry;
+  final VoidCallback remount;
+
+  bool rendererGone = false;
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return ColoredBox(
-      key: const Key('board_load_error'),
-      color: scheme.surface,
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            spacing: 12,
-            children: [
-              const Icon(
-                Icons.warning_amber_rounded,
-                size: 30,
-                color: RelayTheme.relayBlocked,
-              ),
-              Text(
-                "Couldn't load the board",
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w600,
-                  color: scheme.onSurface,
-                ),
-              ),
-              Text(
-                'Check your connection and try again.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: scheme.onSurface.withValues(alpha: 0.65),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: FilledButton(
-                  key: const Key('board_load_retry'),
-                  onPressed: onRetry,
-                  style: FilledButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                  ),
-                  child: const Text('Retry'),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Future<void> reload() async =>
+      rendererGone ? remount() : await super.reload();
 }

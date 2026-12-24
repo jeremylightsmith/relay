@@ -11,10 +11,46 @@ defmodule HamacaWeb.Browser.EmbedCardReviewTest do
   alias Hamaca.Accounts
   alias Hamaca.Boards
   alias Hamaca.Cards
+  alias PlaywrightEx.BrowserContext
   alias PlaywrightEx.Frame
 
   @moduletag :playwright
   @moduletag browser_context_opts: [viewport: %{width: 390, height: 844}]
+
+  # Installed before any page script, so the stub exists when the hook mounts.
+  @stub "window.__calls = []; window.flutter_inappwebview = {callHandler: (...a) => window.__calls.push(a)};"
+
+  # Records uncaught page errors — the plain-browser case must raise none.
+  @error_trap """
+  window.__errors = [];
+  window.addEventListener("error", e => window.__errors.push(String(e.message)));
+  window.addEventListener("unhandledrejection", e => window.__errors.push(String(e.reason)));
+  """
+
+  defp init_script(conn, source) do
+    {:ok, _} = BrowserContext.add_init_script(conn.context_id, source: source, timeout: 2_000)
+    conn
+  end
+
+  # The native bridge, noting how many animation frames in a row led to `relayPageReady`.
+  @ready_depth_stub """
+  window.__depth = 0;
+  window.__readyDepth = -1;
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = cb => {
+    const depth = window.__depth + 1;
+    return raf(t => {
+      window.__depth = depth;
+      try { cb(t); } finally { window.__depth = 0; }
+    });
+  };
+  window.flutter_inappwebview = {
+    callHandler: name => { if (name === "relayPageReady") window.__readyDepth = window.__depth; }
+  };
+  """
+
+  # Lets two animation frames pass, so a call deferred to the next one has landed.
+  @two_frames "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))"
 
   defp review_card do
     user = Accounts.ensure_dev_user!()
@@ -166,6 +202,83 @@ defmodule HamacaWeb.Browser.EmbedCardReviewTest do
 
     assert measure(conn, "window.location.pathname + window.location.search") ==
              "/board/#{board.slug}?embed=1"
+  end
+
+  # RE534 — the native shell keeps its outline up until this call.
+  test "in the app, the page says it is ready exactly once", %{conn: conn} do
+    {board, ref} = review_card()
+    conn = conn |> init_script(@stub) |> visit_card(board, ref)
+
+    assert measure(conn, @two_frames)
+    assert measure(conn, @two_frames)
+
+    assert measure(conn, "window.__calls.filter(c => c[0] === 'relayPageReady')") == [["relayPageReady"]]
+  end
+
+  # An animation frame's callbacks run before it is painted: only a second frame in a row means
+  # the card is on screen when the shell takes its outline away.
+  test "in the app, the page says it is ready only once it was painted", %{conn: conn} do
+    {board, ref} = review_card()
+    conn = conn |> init_script(@ready_depth_stub) |> visit_card(board, ref)
+
+    assert measure(conn, @two_frames)
+    assert measure(conn, @two_frames)
+
+    assert measure(conn, "window.__readyDepth") >= 2
+  end
+
+  # The body arrives in a LiveView diff after the mount. Holding every diff back makes it land
+  # well after two frames, so a page that called ready at mount would still show its skeletons.
+  @slow_body_stub """
+  const NativeSocket = window.WebSocket;
+  window.WebSocket = class extends NativeSocket {
+    set onmessage(fn) {
+      super.onmessage = e =>
+        typeof e.data === "string" && e.data.includes('"diff"') ? setTimeout(() => fn(e), 400) : fn(e);
+    }
+    get onmessage() { return super.onmessage; }
+  };
+  window.__readyCalls = [];
+  window.flutter_inappwebview = {
+    callHandler: name => {
+      if (name === "relayPageReady") {
+        window.__readyCalls.push(document.querySelectorAll('#card-drawer [id*="skeleton"]').length);
+      }
+    }
+  };
+  """
+
+  # Resolves with the skeleton counts once the page has said it is ready.
+  @first_ready """
+  new Promise(done => {
+    const poll = () => (window.__readyCalls.length ? done(window.__readyCalls) : setTimeout(poll, 20));
+    poll();
+  })
+  """
+
+  test "in the app, the page says it is ready only once its body has loaded", %{conn: conn} do
+    {board, ref} = review_card()
+
+    conn =
+      conn
+      |> visit("/dev/login")
+      |> assert_has("body .phx-connected")
+      |> init_script(@slow_body_stub)
+      |> visit(card_url(board, ref))
+      |> await_connected()
+
+    assert measure(conn, @first_ready) == [0]
+    assert measure(conn, @two_frames)
+    assert measure(conn, "window.__readyCalls") == [0]
+  end
+
+  test "outside the app, the page-ready hook does nothing", %{conn: conn} do
+    {board, ref} = review_card()
+    conn = conn |> init_script(@error_trap) |> visit_card(board, ref)
+
+    assert measure(conn, @two_frames)
+
+    assert measure(conn, "window.__errors") == []
   end
 
   test "dark theme: the bar and active segment take the dark tokens", %{conn: conn} do

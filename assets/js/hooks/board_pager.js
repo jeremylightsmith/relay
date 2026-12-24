@@ -14,6 +14,14 @@
 // `relay:show-stage` ({detail: {stage_id}}) on window: a card restore loads this
 // board UNDER the pushed card, where the one-shot restore scroll runs with no
 // real layout and drifts, so the shell re-applies the page once it is revealed.
+//
+// RE534 — once per mount, after that restore, the shell is told the board is on its
+// stage (relayBoardReady): it covers the board until then, so the first stage never
+// flashes past on the way to the remembered one. A no-op in a plain browser.
+// relayStageChanged is held until that restore too: the shell remembers every stage it
+// is told, so reporting the first page on the way would lose the remembered one if the
+// load were interrupted. The restore itself then reports the stage it landed on, after
+// any relayStageMissing.
 const BoardPager = {
   mounted() {
     this.pager = document.getElementById("board-bands")
@@ -32,14 +40,10 @@ const BoardPager = {
 
     // Scroll position → active chip: the snap page covering ≥60% of the pager
     // viewport is the active one.
-    this.observer = new IntersectionObserver(
-      entries => {
-        entries.forEach(entry => {
-          if (entry.isIntersecting) this.setActive(entry.target.dataset.stageId)
-        })
-      },
-      {root: this.pager, threshold: 0.6},
-    )
+    this.observer = new IntersectionObserver(entries => this.pagesSeen(entries), {
+      root: this.pager,
+      threshold: 0.6,
+    })
     this.observePages()
 
     // The pager round-trip (reportMode → server sets @pager_mode → collapsed
@@ -107,28 +111,61 @@ const BoardPager = {
       .forEach(page => this.observer.observe(page))
   },
 
+  pagesSeen(entries) {
+    entries.forEach(entry => {
+      if (entry.isIntersecting) this.setActive(entry.target.dataset.stageId)
+    })
+  },
+
+  // Until the restore has run, the page showing isn't the one the board opens on yet:
+  // highlight its chip, but don't report it.
   setActive(stageId) {
     if (this.activeId === stageId) return
     this.activeId = stageId
     this.markActive()
-    this.reportStage(stageId)
+    if (this.stageRestored) this.reportStage(stageId)
   },
 
-  // Once per mount: scroll to the `?stage=` page, or report the id missing.
+  // Once per mount: scroll to the `?stage=` page, or report the id missing and stay on
+  // the first one. Either way the board is then on the page it opens on: report that
+  // page (not activeId, which follows the scroll only later), then that it is ready.
   restoreStage() {
     if (this.stageRestored) return
+    // Pages seen before the scroll but not delivered yet must not be reported after it.
+    this.pagesSeen(this.observer.takeRecords())
     this.stageRestored = true
     const wanted = this.requestedStage
-    if (!wanted) return
-
-    const chip = this.chipFor(wanted)
-    if (!chip) {
-      if (window.flutter_inappwebview) {
-        window.flutter_inappwebview.callHandler("relayStageMissing", {stage_id: Number(wanted)})
-      }
-      return
+    const chip = wanted ? this.chipFor(wanted) : null
+    if (chip) {
+      this.scrollToChip(chip)
+    } else if (wanted && window.flutter_inappwebview) {
+      window.flutter_inappwebview.callHandler("relayStageMissing", {stage_id: Number(wanted)})
     }
-    this.scrollToChip(chip)
+    const landedId = (chip || this.el.querySelector("[data-chip-stage-id]"))?.dataset.chipStageId
+    this.reportStage(landedId)
+    this.reportReady(landedId)
+  },
+
+  // The board is on the stage it opens on: tell the native shell, once per mount, so it
+  // uncovers the board. Only from a second animation frame: the first one's callbacks run
+  // before that frame is painted, and the shell would uncover the first stage for a moment.
+  // A board loading under a pushed card is off screen, where no frame ever runs: it
+  // reports at once, or the shell would give up on it.
+  reportReady(stageId) {
+    if (this.readySent || !window.flutter_inappwebview) return
+    this.readySent = true
+    const send = () =>
+      window.flutter_inappwebview.callHandler("relayBoardReady", {
+        board: this.boardSlug(),
+        stage_id: stageId ? Number(stageId) : null,
+      })
+    if (document.hidden) send()
+    else requestAnimationFrame(() => requestAnimationFrame(send))
+  },
+
+  // The board's slug, off the embed-only header buttons.
+  boardSlug() {
+    return this.el.querySelector("#board-switch-board, #board-create-card")?.dataset.board
   },
 
   // The shell's `relay:show-stage`: jump to that stage's page. Again a frame or two
@@ -159,7 +196,7 @@ const BoardPager = {
   reportStage(stageId) {
     if (!window.flutter_inappwebview) return
     const chip = this.el.querySelector(`[data-chip-stage-id="${stageId}"]`)
-    const board = this.el.querySelector("#board-switch-board, #board-create-card")?.dataset.board
+    const board = this.boardSlug()
     if (!chip || !board) return
     window.flutter_inappwebview.callHandler("relayStageChanged", {
       board: board,

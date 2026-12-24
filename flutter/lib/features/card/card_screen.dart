@@ -8,20 +8,23 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../api/plan_paused.dart';
+import '../../app/embedded_load_failure.dart';
+import '../../app/embedded_page_host.dart';
 import '../../app/embedded_webview.dart';
 import '../../app/messenger.dart';
-import '../../app/tabs.dart';
+import '../../app/network_status.dart';
 import '../../app/theme.dart';
 import '../../config.dart';
 import '../auth/auth_controller.dart';
 import '../board/board_screen.dart';
 import '../decisions/review_queue.dart';
-import 'card_load_controller.dart';
 import 'card_nav_context.dart';
 import 'card_summary.dart';
 import 'pr_launcher.dart';
 import 'widgets/card_context_chips.dart';
+import 'widgets/card_loading_bar.dart';
 import 'widgets/card_review_bar.dart';
+import 'widgets/card_skeleton.dart';
 
 /// The card-detail host: the **embedded chromeless LiveView card
 /// body**, and a persistent native action bar beneath it (RLY-87 · CORE-03).
@@ -49,7 +52,7 @@ class CardScreen extends ConsumerStatefulWidget {
     this.navContext,
     this.backLabel,
     this.bodyBuilder,
-    this.loadController,
+    this.pageLoadFactory,
   });
 
   final String cardRef;
@@ -213,43 +216,33 @@ class CardScreen extends ConsumerStatefulWidget {
   /// named params (see app/router.dart); null means the real webview.
   final WidgetBuilder? bodyBuilder;
 
-  /// The card page's load state (RE532) — a test seam. Null: the screen owns
-  /// one, which starts `loading` (and its [loadTimeout]) for the real webview,
-  /// and stays `loaded` with no timer behind a stub [bodyBuilder], so a stub
-  /// body never shows the load states. The screen disposes only a controller
-  /// it created.
-  final CardLoadController? loadController;
+  /// Makes the page's load state (RE534), one per card — a test seam. Null: a
+  /// real webview starts `loading`, and a stub [bodyBuilder] is `ready`, since
+  /// it has no page to wait for. The screen disposes whatever it gets.
+  @visibleForTesting
+  final EmbeddedPageLoadController Function()? pageLoadFactory;
 
-  /// How long the card page may take to load before `Couldn't open REF`
-  /// (RE532). Unrelated to the launch restore's `LaunchRestorer.verifyTimeout`.
-  static const Duration loadTimeout = Duration(seconds: 15);
+  /// The JS handler the embedded card page calls once it is on screen-ready
+  /// (RE534) — the only Dart copy of the name; the web side is the drawer's
+  /// `.NativePageReady` hook.
+  static const pageReadyHandler = 'relayPageReady';
 
-  /// The error state's **Back to board** (RE532): pop to whatever the card
-  /// was pushed over (a restored card sits over its board), or — with nothing
-  /// to pop — go to the Board tab.
-  static void backToBoard(GoRouter router) {
-    if (router.canPop()) {
-      router.pop();
+  /// The card page answered with an HTTP error: a static, testable entry point,
+  /// since the webview's callback can't run under `flutter test`. `/cards/:ref`
+  /// answers a 4xx for a card that was deleted or that the user can't see, with
+  /// a page that never says it is ready.
+  static void onHttpError(
+    EmbeddedPageLoadController load, {
+    required bool mainFrame,
+    required int status,
+  }) {
+    if (!mainFrame) return;
+    if (status >= 400 && status < 500) {
+      load.onMainFrameGone();
     } else {
-      router.go(AppTab.board.path);
+      load.onMainFrameHttpStatus(status);
     }
   }
-
-  /// Whether a webview `onReceivedError` fails the card load: only a
-  /// main-frame error, and never a cancelled navigation — iOS reports one
-  /// (NSURLErrorCancelled) when a LiveView redirect or a newer load supersedes
-  /// the first, and a healthy card must not flip to the error state.
-  static bool failsLoad({
-    required bool? isForMainFrame,
-    required WebResourceErrorType type,
-  }) => isForMainFrame == true && type != WebResourceErrorType.CANCELLED;
-
-  /// Whether a webview `onReceivedHttpError` fails the card load: a main-frame
-  /// status ≥ 400 — the board screen's dead-board filter.
-  static bool httpFailsLoad({
-    required bool? isForMainFrame,
-    required int? status,
-  }) => isForMainFrame == true && (status ?? 0) >= 400;
 
   /// The embedded LiveView URL for a card. `/cards/:ref` is chromeless by construction,
   /// so `embed=1` is redundant — it is passed anyway to keep the Phoenix session flag
@@ -293,51 +286,55 @@ class _CardScreenState extends ConsumerState<CardScreen> {
   /// [CardScreen.serialViewerZoom].
   Future<void> _viewerZoomQueue = Future<void>.value();
 
-  /// Bumped by [_recoverWebView] to remount a dead webview (RE517).
+  /// Bumped by [_remountWebView] to load the card in a fresh webview (RE517).
   int _webViewGeneration = 0;
 
-  /// The card page's load state (RE532): [CardScreen.loadController], or one
-  /// this State created ([_ownsLoad]) and so disposes.
-  late CardLoadController _load;
-  bool _ownsLoad = false;
+  /// This card's page load (RE534), owned here: a new one for every card.
+  late EmbeddedPageLoadController _pageLoad;
 
-  /// The live webview's controller, for Retry's `loadUrl` (RE532). Null under
-  /// a stub body, and until the webview is created.
-  InAppWebViewController? _webView;
-
-  /// Whether this screen drives the load state: the real webview always, a
-  /// stub body only through an injected controller (tests) — so an owned
-  /// controller behind a stub stays `loaded` and never shows the load states.
-  bool get _tracksLoad =>
-      widget.bodyBuilder == null || widget.loadController != null;
+  /// Where [_pageLoad] stood when it last changed, to tell a retry (a load that
+  /// follows a failure) from any other load.
+  late EmbeddedPageStatus _lastLoadStatus;
 
   @override
   void initState() {
     super.initState();
-    _adoptLoadController();
-    if (widget.bodyBuilder == null) _load.start();
+    _startPageLoad();
     _seedIfNeeded();
     _scheduleBanner();
   }
 
-  /// Takes [CardScreen.loadController], or creates one: `loading` for the real
-  /// webview, `loaded` (no timer) behind a stub body.
-  void _adoptLoadController() {
-    final injected = widget.loadController;
-    _ownsLoad = injected == null;
-    _load =
-        injected ??
-        CardLoadController(
-          timeout: CardScreen.loadTimeout,
+  void _startPageLoad() {
+    _pageLoad =
+        widget.pageLoadFactory?.call() ??
+        EmbeddedPageLoadController(
+          network: ref.read(networkStatusProvider),
           initial: widget.bodyBuilder == null
-              ? CardLoadPhase.loading
-              : CardLoadPhase.loaded,
+              ? const EmbeddedPageLoad.loading()
+              : const EmbeddedPageLoad.ready(),
         );
+    _lastLoadStatus = _pageLoad.value.status;
+    _pageLoad.addListener(_onPageLoadChanged);
+  }
+
+  /// Follows the load with the bottom bar. A retry — the Retry tap, the
+  /// connection coming back, the app being reopened — also re-verifies a
+  /// session the launch couldn't (RE532): it gets its API token once the server
+  /// is back, or signs out if the server now rejects it.
+  void _onPageLoadChanged() {
+    final status = _pageLoad.value.status;
+    final retried =
+        _lastLoadStatus == EmbeddedPageStatus.failed &&
+        status == EmbeddedPageStatus.loading;
+    _lastLoadStatus = status;
+    if (retried) unawaited(ref.read(authProvider.notifier).reverify());
+    setState(() {});
   }
 
   @override
   void dispose() {
-    if (_ownsLoad) _load.dispose();
+    _pageLoad.removeListener(_onPageLoadChanged);
+    _pageLoad.dispose();
     super.dispose();
   }
 
@@ -364,20 +361,21 @@ class _CardScreenState extends ConsumerState<CardScreen> {
   @override
   void didUpdateWidget(covariant CardScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(widget.loadController, oldWidget.loadController)) {
-      if (_ownsLoad) _load.dispose();
-      _adoptLoadController();
-    }
     final moved =
         widget.cardRef != oldWidget.cardRef ||
         widget.boardSlug != oldWidget.boardSlug;
     if (moved || !identical(widget.navContext, oldWidget.navContext)) {
       _seedIfNeeded();
     }
-    if (moved) _scheduleBanner();
-    // The re-keyed body mounts a fresh webview for the new card: its load
-    // starts over, so the spinner shows instead of a blank page.
-    if (moved && _tracksLoad) _load.start();
+    if (moved) {
+      _scheduleBanner();
+      // A fresh webview loads the new card, so the load starts over. The host
+      // still listens to the old one until it rebuilds.
+      _webViewGeneration++;
+      final old = _pageLoad..removeListener(_onPageLoadChanged);
+      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+      _startPageLoad();
+    }
   }
 
   /// The review walk is this card's own ‹ › list (RE532: one list, not two), so
@@ -498,176 +496,141 @@ class _CardScreenState extends ConsumerState<CardScreen> {
       // InAppWebView keeps the old card's page, since initialUrlRequest only
       // applies on mount. The per-card key remounts the body so the new card
       // actually loads.
-      // RE532: the load overlay sits over the body, which stays mounted so the
-      // webview's onLoadStop can still arrive and Retry has a controller.
+      // RE534: the host covers the page until it says it is ready. The page
+      // stays mounted under the cover, so it can.
       body: SafeArea(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            KeyedSubtree(
-              key: ValueKey('card_body_${widget.cardRef}'),
-              child:
-                  widget.bodyBuilder?.call(context) ??
-                  InAppWebView(
-                    key: CardScreen.webViewKey(_webViewGeneration),
-                    // RE400: no native swipe — the webview owns every gesture
-                    // (vertical scroll and in-page horizontal scrollers alike), with
-                    // no arena ambiguity; cards change through the web ‹ › chevrons.
-                    gestureRecognizers: {
-                      Factory<OneSequenceGestureRecognizer>(
-                        EagerGestureRecognizer.new,
-                      ),
-                    },
-                    initialSettings: embeddedWebViewSettings(),
-                    initialUrlRequest: URLRequest(
-                      url: WebUri(
-                        CardScreen.cardUrl(
-                          cardRef: widget.cardRef,
-                          boardSlug: widget.boardSlug,
-                          // Read from the widget, never cached: go_router reuses
-                          // this State across pushReplacement.
-                          backLabel: widget.backLabel,
-                          navContext: widget.navContext,
-                        ),
+        child: EmbeddedPageHost(
+          controller: _pageLoad,
+          topBar: CardLoadingBar(
+            cardRef: widget.cardRef,
+            backLabel: widget.backLabel,
+            onBack: () => CardScreen.navBack(GoRouter.of(context)),
+          ),
+          outline: const CardSkeleton(),
+          failureBuilder: (_, failure, retry) => EmbeddedLoadFailure(
+            title: EmbeddedLoadFailure.cardTitle(widget.cardRef),
+            failure: failure,
+            onRetry: retry,
+          ),
+          child: KeyedSubtree(
+            key: ValueKey('card_body_${widget.cardRef}'),
+            child:
+                widget.bodyBuilder?.call(context) ??
+                InAppWebView(
+                  key: CardScreen.webViewKey(_webViewGeneration),
+                  // RE400: no native swipe — the webview owns every gesture
+                  // (vertical scroll and in-page horizontal scrollers alike), with
+                  // no arena ambiguity; cards change through the web ‹ › chevrons.
+                  gestureRecognizers: {
+                    Factory<OneSequenceGestureRecognizer>(
+                      EagerGestureRecognizer.new,
+                    ),
+                  },
+                  initialSettings: embeddedWebViewSettings(),
+                  initialUrlRequest: URLRequest(
+                    url: WebUri(
+                      CardScreen.cardUrl(
+                        cardRef: widget.cardRef,
+                        boardSlug: widget.boardSlug,
+                        // Read from the widget, never cached: go_router reuses
+                        // this State across pushReplacement.
+                        backLabel: widget.backLabel,
+                        navContext: widget.navContext,
                       ),
                     ),
-                    // RE517: a killed web process leaves a blank, dead webview (iOS)
-                    // or, unhandled, kills the app (Android) — remount instead.
-                    onWebContentProcessDidTerminate: (_) => _recoverWebView(),
-                    onRenderProcessGone: (_, _) => _recoverWebView(),
-                    // RE532: the load state — never a blank page.
-                    onLoadStop: (_, _) => _load.loadStopped(),
-                    onReceivedError: (_, request, error) {
-                      if (CardScreen.failsLoad(
-                        isForMainFrame: request.isForMainFrame,
-                        type: error.type,
-                      )) {
-                        _load.mainFrameError();
-                      }
-                    },
-                    onReceivedHttpError: (_, request, response) {
-                      if (CardScreen.httpFailsLoad(
-                        isForMainFrame: request.isForMainFrame,
-                        status: response.statusCode,
-                      )) {
-                        _load.mainFrameError();
-                      }
-                    },
-                    onWebViewCreated: (controller) {
-                      _webView = controller;
-                      controller.addJavaScriptHandler(
-                        handlerName: CardScreen.navBackHandler,
-                        callback: (args) {
-                          if (!context.mounted) return;
-                          // Read before the pop disposes this State.
-                          final messenger = ref.read(
-                            scaffoldMessengerKeyProvider,
-                          );
-                          CardScreen.navBack(
-                            GoRouter.of(context),
-                            messenger: messenger,
-                            message: CardScreen.navBackMessageFromArgs(args),
-                          );
-                        },
-                      );
-                      controller.addJavaScriptHandler(
-                        handlerName: BoardScreen.cardTapHandler,
-                        callback: (args) {
-                          if (!context.mounted) return;
-                          CardScreen.onCardTap(context, args);
-                        },
-                      );
-                      controller.addJavaScriptHandler(
-                        handlerName: CardScreen.cardNavHandler,
-                        callback: (args) {
-                          if (!context.mounted) return;
-                          final direction = CardScreen.cardNavDirectionFromArgs(
-                            args,
-                          );
-                          if (direction != null) {
-                            CardScreen.navigate(context, direction);
-                          }
-                        },
-                      );
-                      controller.addJavaScriptHandler(
-                        handlerName: CardScreen.viewerZoomHandler,
-                        callback: (args) async {
-                          if (!context.mounted) return;
-                          final enabled = CardScreen.viewerZoomFromArgs(args);
-                          if (enabled != null) {
-                            await (_viewerZoomQueue =
-                                CardScreen.serialViewerZoom(
-                                  _viewerZoomQueue,
-                                  () => _setViewerZoom(controller, enabled),
-                                ));
-                          }
-                        },
-                      );
-                    },
                   ),
-            ),
-            ValueListenableBuilder<CardLoadPhase>(
-              valueListenable: _load,
-              builder: (context, phase, _) => switch (phase) {
-                CardLoadPhase.loaded => const SizedBox.shrink(),
-                CardLoadPhase.loading || CardLoadPhase.failed => _LoadOverlay(
-                  cardRef: widget.cardRef,
-                  backLabel: widget.backLabel,
-                  failed: phase == CardLoadPhase.failed,
-                  onBack: _navBackFromHeader,
-                  onRetry: _retryLoad,
-                  onBackToBoard: () =>
-                      CardScreen.backToBoard(GoRouter.of(context)),
+                  // RE517: a killed web process leaves a blank, dead webview (iOS)
+                  // or, unhandled, kills the app (Android) — the load
+                  // controller has the page driver remount it instead.
+                  onWebContentProcessDidTerminate: (_) =>
+                      _pageLoad.onProcessTerminated(),
+                  onRenderProcessGone: (_, _) =>
+                      _pageLoad.onProcessTerminated(),
+                  onReceivedError: (_, request, error) {
+                    if (request.isForMainFrame == true) {
+                      _pageLoad.onMainFrameError(error.type);
+                    }
+                  },
+                  onReceivedHttpError: (_, request, response) {
+                    CardScreen.onHttpError(
+                      _pageLoad,
+                      mainFrame: request.isForMainFrame == true,
+                      status: response.statusCode ?? 0,
+                    );
+                  },
+                  onWebViewCreated: (controller) {
+                    _pageLoad.attach(
+                      CardPageDriver(controller, remount: _remountWebView),
+                    );
+                    controller.addJavaScriptHandler(
+                      handlerName: CardScreen.pageReadyHandler,
+                      callback: (_) => _pageLoad.markReady(),
+                    );
+                    controller.addJavaScriptHandler(
+                      handlerName: CardScreen.navBackHandler,
+                      callback: (args) {
+                        if (!context.mounted) return;
+                        // Read before the pop disposes this State.
+                        final messenger = ref.read(
+                          scaffoldMessengerKeyProvider,
+                        );
+                        CardScreen.navBack(
+                          GoRouter.of(context),
+                          messenger: messenger,
+                          message: CardScreen.navBackMessageFromArgs(args),
+                        );
+                      },
+                    );
+                    controller.addJavaScriptHandler(
+                      handlerName: BoardScreen.cardTapHandler,
+                      callback: (args) {
+                        if (!context.mounted) return;
+                        CardScreen.onCardTap(context, args);
+                      },
+                    );
+                    controller.addJavaScriptHandler(
+                      handlerName: CardScreen.cardNavHandler,
+                      callback: (args) {
+                        if (!context.mounted) return;
+                        final direction = CardScreen.cardNavDirectionFromArgs(
+                          args,
+                        );
+                        if (direction != null) {
+                          CardScreen.navigate(context, direction);
+                        }
+                      },
+                    );
+                    controller.addJavaScriptHandler(
+                      handlerName: CardScreen.viewerZoomHandler,
+                      callback: (args) async {
+                        if (!context.mounted) return;
+                        final enabled = CardScreen.viewerZoomFromArgs(args);
+                        if (enabled != null) {
+                          await (_viewerZoomQueue = CardScreen.serialViewerZoom(
+                            _viewerZoomQueue,
+                            () => _setViewerZoom(controller, enabled),
+                          ));
+                        }
+                      },
+                    );
+                  },
                 ),
-              },
-            ),
-          ],
+          ),
         ),
       ),
       bottomNavigationBar: _bottomBar(),
     );
   }
 
-  /// Remounts the card webview after its web process died (RE517): a new
-  /// [CardScreen.webViewKey] builds a fresh webview that reloads the card page.
-  /// The old controller is never touched again — any queued
+  /// Loads the card again in a fresh webview (RE517): a new
+  /// [CardScreen.webViewKey] replaces the old one, which may be dead and can't be
+  /// reused. The old controller is never touched again — any queued
   /// [CardScreen.viewerZoomHandler] chain still pointing at it is dropped.
-  void _recoverWebView() {
-    debugPrint('card webview process died; remounting ${widget.cardRef}');
+  void _remountWebView() {
+    debugPrint('card webview remounting ${widget.cardRef}');
     _viewerZoomQueue = Future<void>.value();
-    _webView = null;
     if (!mounted) return;
     setState(() => _webViewGeneration++);
-    // The remounted webview loads the card from scratch (RE532).
-    _load.start();
-  }
-
-  /// The error state's Retry (RE532): start the load state over and load the
-  /// card URL afresh — `loadUrl`, not `reload()`: after a failed first load
-  /// there may be no page to reload. A session the launch couldn't verify
-  /// (server unreachable) re-verifies too, so it gets its API token once the
-  /// server is back — or signs out if the server now rejects it.
-  void _retryLoad() {
-    unawaited(ref.read(authProvider.notifier).reverify());
-    _load.start();
-    _webView?.loadUrl(
-      urlRequest: URLRequest(
-        url: WebUri(
-          CardScreen.cardUrl(
-            cardRef: widget.cardRef,
-            boardSlug: widget.boardSlug,
-            backLabel: widget.backLabel,
-            navContext: widget.navContext,
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// The native header's back control (RE532) — the web nav bar's semantics,
-  /// standing in for it while the page isn't there.
-  void _navBackFromHeader() {
-    CardScreen.navBack(GoRouter.of(context));
   }
 
   /// Applies a [CardScreen.viewerZoomHandler] call (RE517) — on Android only
@@ -712,7 +675,15 @@ class _CardScreenState extends ConsumerState<CardScreen> {
   /// render (CardReviewBar's own SafeArea becomes a no-op inside this one). The chip
   /// hides until the summary fetch lands (value is null while loading and on
   /// every failure — the spec's failure posture).
+  ///
+  /// RE534: nothing here acts until the page is ready to be read — the buttons and
+  /// the chip wait, disabled, while it loads — and it all goes when the page can't
+  /// load: no decision on a card you can't see. Not watching the PR link then
+  /// also drops it, so a retry fetches it again.
   Widget? _bottomBar() {
+    final status = _pageLoad.value.status;
+    if (status == EmbeddedPageStatus.failed) return null;
+    final ready = status == EmbeddedPageStatus.ready;
     final prUrl = ref
         .watch(
           cardPrUrlProvider((
@@ -721,7 +692,7 @@ class _CardScreenState extends ConsumerState<CardScreen> {
           )),
         )
         .value;
-    final reviewBar = _actionBar();
+    final reviewBar = _actionBar(ready: ready);
     if (prUrl == null && reviewBar == null) return null;
 
     return ColoredBox(
@@ -731,7 +702,8 @@ class _CardScreenState extends ConsumerState<CardScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (prUrl != null) CardContextChips(onOpenPr: () => _openPr(prUrl)),
+            if (prUrl != null)
+              CardContextChips(onOpenPr: ready ? () => _openPr(prUrl) : null),
             ?reviewBar,
           ],
         ),
@@ -741,11 +713,12 @@ class _CardScreenState extends ConsumerState<CardScreen> {
 
   /// The action-bar slot. RLY-89's needs_input answering still happens through
   /// the web stepper inside the body, so rendering nothing there is correct.
-  Widget? _actionBar() {
+  Widget? _actionBar({required bool ready}) {
     final inFlight = ref.watch(reviewQueueProvider.select((s) => s.inFlight));
     final planPaused = ref.watch(
       reviewQueueProvider.select((s) => s.planPaused),
     );
+    final canDecide = ready && !inFlight;
     return switch (widget.kind) {
       // Disabling while a POST is in flight is the visible half of the
       // double-tap guard (the queue's inFlight short-circuit is the
@@ -760,8 +733,8 @@ class _CardScreenState extends ConsumerState<CardScreen> {
         children: [
           if (planPaused) const _PlanPausedNotice(),
           CardReviewBar(
-            onApprove: inFlight ? null : _approve,
-            onReject: inFlight ? null : _reject,
+            onApprove: canDecide ? _approve : null,
+            onReject: canDecide ? _reject : null,
           ),
         ],
       ),
@@ -788,215 +761,15 @@ class _PlanPausedNotice extends StatelessWidget {
   }
 }
 
-/// RE532: what shows over the card body until its page loads — the native
-/// header (the web nav bar isn't there yet) above `Opening REF…`, or, when the
-/// load failed, `Couldn't open REF` with Retry / Back to board. Opaque, so a
-/// half-rendered or error page never shows through.
-class _LoadOverlay extends StatelessWidget {
-  const _LoadOverlay({
-    required this.cardRef,
-    required this.backLabel,
-    required this.failed,
-    required this.onBack,
-    required this.onRetry,
-    required this.onBackToBoard,
-  });
+/// The card page's [EmbeddedPageDriver]: it reloads by [remount]ing, since a
+/// webview whose process died can't be reused (RE517) and one whose first load
+/// failed may have no page to reload.
+@visibleForTesting
+class CardPageDriver extends InAppWebViewPageDriver {
+  CardPageDriver(super.controller, {required this.remount});
 
-  final String cardRef;
-  final String? backLabel;
-  final bool failed;
-  final VoidCallback onBack;
-  final VoidCallback onRetry;
-  final VoidCallback onBackToBoard;
+  final VoidCallback remount;
 
   @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return ColoredBox(
-      color: scheme.surface,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _LoadHeader(cardRef: cardRef, backLabel: backLabel, onBack: onBack),
-          Expanded(
-            child: Center(
-              child: failed
-                  ? _LoadError(
-                      cardRef: cardRef,
-                      onRetry: onRetry,
-                      onBackToBoard: onBackToBoard,
-                    )
-                  : _Loading(cardRef: cardRef),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// The 44 px native header: `‹ <back label>` on the left, the ref centred,
-/// over a hairline.
-class _LoadHeader extends StatelessWidget {
-  const _LoadHeader({
-    required this.cardRef,
-    required this.backLabel,
-    required this.onBack,
-  });
-
-  final String cardRef;
-  final String? backLabel;
-  final VoidCallback onBack;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return SizedBox(
-      key: const Key('card_load_header'),
-      height: 44,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
-        ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            Text(
-              cardRef,
-              style: TextStyle(
-                fontSize: 17,
-                fontWeight: FontWeight.w600,
-                color: scheme.onSurface,
-              ),
-            ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                onPressed: onBack,
-                style: TextButton.styleFrom(
-                  padding: const EdgeInsets.only(left: 4, right: 8),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.chevron_left, color: scheme.primary),
-                    Text(
-                      backLabel ?? 'Back',
-                      style: TextStyle(fontSize: 17, color: scheme.primary),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// `Opening REF…` under a primary spinner (the daisyUI `loading-md`).
-class _Loading extends StatelessWidget {
-  const _Loading({required this.cardRef});
-
-  final String cardRef;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Column(
-      key: const Key('card_loading'),
-      mainAxisSize: MainAxisSize.min,
-      spacing: 12,
-      children: [
-        SizedBox.square(
-          dimension: 24,
-          child: CircularProgressIndicator(
-            color: scheme.primary,
-            strokeWidth: 2.5,
-          ),
-        ),
-        Text(
-          'Opening $cardRef\u2026',
-          style: TextStyle(
-            fontSize: 14,
-            color: scheme.onSurface.withValues(alpha: 0.65),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// `Couldn't open REF`: the amber warning, the reason, then Retry (filled
-/// primary) and Back to board (text) 8 px apart.
-class _LoadError extends StatelessWidget {
-  const _LoadError({
-    required this.cardRef,
-    required this.onRetry,
-    required this.onBackToBoard,
-  });
-
-  final String cardRef;
-  final VoidCallback onRetry;
-  final VoidCallback onBackToBoard;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    const small = VisualDensity.compact;
-    return Padding(
-      key: const Key('card_load_error'),
-      padding: const EdgeInsets.symmetric(horizontal: 32),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        spacing: 12,
-        children: [
-          const Icon(
-            Icons.warning_amber_rounded,
-            size: 30,
-            color: RelayTheme.relayBlocked,
-          ),
-          Text(
-            "Couldn't open $cardRef",
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w600,
-              color: scheme.onSurface,
-            ),
-          ),
-          Text(
-            'Check your connection and try again.',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: 14,
-              color: scheme.onSurface.withValues(alpha: 0.65),
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: 8,
-              children: [
-                FilledButton(
-                  key: const Key('card_load_retry'),
-                  onPressed: onRetry,
-                  style: FilledButton.styleFrom(visualDensity: small),
-                  child: const Text('Retry'),
-                ),
-                TextButton(
-                  key: const Key('card_load_back'),
-                  onPressed: onBackToBoard,
-                  style: TextButton.styleFrom(visualDensity: small),
-                  child: const Text('Back to board'),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Future<void> reload() async => remount();
 }

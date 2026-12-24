@@ -24,7 +24,11 @@ config :hamaca, Hamaca.Repo,
   hostname: "localhost",
   database: "hamaca_test#{System.get_env("MIX_TEST_PARTITION")}",
   pool: Ecto.Adapters.SQL.Sandbox,
-  pool_size: System.schedulers_online() * 2
+  pool_size: System.schedulers_online() * 2,
+  # A test's processes share one connection, and DBConnection drops a queued query after
+  # `queue_target * 2` — 100ms by default. A loaded machine (several worktrees and simulators at
+  # once) blows through that and fails unrelated tests (RE534).
+  queue_target: 5_000
 
 # Browser (Playwright) tests need a real running server; the plain LiveView
 # tests don't care. Port 0 makes the OS assign a free port per run, so

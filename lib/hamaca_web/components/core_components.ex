@@ -5786,6 +5786,35 @@ defmodule HamacaWeb.CoreComponents do
             hidden
           >
           </div>
+          <%!--
+            RE534 — the native shell covers the page with an outline until it says it is ready: once
+            per mount, when the body has loaded (no skeletons left — a failed load clears the flag
+            too), from the second frame after that: the first one's callbacks run before it is painted.
+          --%>
+          <div
+            :if={@embed}
+            id="card-drawer-native-ready"
+            phx-hook=".NativePageReady"
+            data-body-loading={to_string(@body_loading)}
+            hidden
+          >
+          </div>
+          <script :type={Phoenix.LiveView.ColocatedHook} name=".NativePageReady">
+            export default {
+              mounted() {
+                this.native = !!window.flutter_inappwebview
+                this.maybeReady()
+              },
+              updated() { this.maybeReady() },
+              maybeReady() {
+                if (this.sent || !this.native) return
+                if (this.el.dataset.bodyLoading === "true") return
+                this.sent = true
+                const send = () => window.flutter_inappwebview.callHandler("relayPageReady")
+                requestAnimationFrame(() => requestAnimationFrame(send))
+              }
+            }
+          </script>
           <.mobile_nav_bar
             :if={@embed}
             id="card-drawer-nav-bar"

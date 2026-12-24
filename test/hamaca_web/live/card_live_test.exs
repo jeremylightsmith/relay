@@ -477,6 +477,19 @@ defmodule HamacaWeb.CardLiveTest do
       doc = view |> render() |> LazyHTML.from_fragment()
       assert doc |> LazyHTML.query("[data-native-back-listener]") |> Enum.count() == 1
     end
+
+    test "the page mounts exactly one hidden page-ready hook", %{conn: conn, board: board, ref: ref} do
+      {:ok, view, _html} = live(conn, ~p"/cards/#{ref}?board=#{board.slug}&embed=1&back=Board")
+      render_async(view)
+
+      doc = view |> render() |> LazyHTML.from_fragment()
+
+      assert doc |> LazyHTML.query(~s(#card-drawer-native-ready[phx-hook$="NativePageReady"][hidden])) |> Enum.count() ==
+               1
+
+      # The hook waits for the body: once loaded, its flag reads false.
+      assert has_element?(view, ~s(#card-drawer-native-ready[data-body-loading="false"]))
+    end
   end
 
   describe "/cards/:ref with duplicate board keys" do

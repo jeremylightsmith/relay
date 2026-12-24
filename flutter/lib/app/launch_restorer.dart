@@ -1,5 +1,7 @@
 // RE452: a cold launch reopens the remembered place. Silent when it still
-// exists; one level up, with a toast saying why, when the card or stage is gone.
+// exists; one level up, with a toast saying why, when the card is gone. The
+// Board tab's stage is each board's own (RE534): BoardScreen picks it from
+// BoardStageMemory, and toasts a gone one through its StageMissingArm.
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
@@ -20,7 +22,7 @@ sealed class LaunchDestination {
   const LaunchDestination();
 }
 
-/// Straight to [location] — a tab, or the Board tab's stage page.
+/// Straight to [location] — a tab.
 final class RouteTo extends LaunchDestination {
   const RouteTo(this.location);
 
@@ -46,7 +48,8 @@ class LaunchRestorer {
   /// How long the card check may take before the card opens unverified.
   static const verifyTimeout = Duration(seconds: 3);
 
-  /// Every restore fallback toast — card archived, deleted, stage gone.
+  /// Every restore fallback toast — card archived, deleted, stage gone
+  /// (BoardScreen's StageMissingArm).
   static const toastKey = Key('restore_toast');
 
   /// The Board tab, on [stageId]'s page when given.
@@ -56,27 +59,24 @@ class LaunchRestorer {
 
   bool _resolving = false;
 
-  /// The restored stage a `relayStageMissing` may toast about, once.
-  int? _armedStageId;
-  String? _armedStageName;
-
-  /// A card toast already explained this launch's fallback; a stage toast on
-  /// top would be a second one for the same restore.
   bool _cardToasted = false;
 
   /// True while [resolveCard] runs — the redirect holds the splash.
   bool get resolving => _resolving;
 
+  /// A card toast already explained this launch's fallback; a stage-missing
+  /// toast on top would be a second one for the same restore, so BoardScreen
+  /// suppresses it.
+  bool get cardToasted => _cardToasted;
+
   /// The launch destination — once; null when nothing was remembered or it
-  /// was already taken. A Board-tab destination arms the stage-missing toast.
+  /// was already taken. A Board-tab place without a card is plain `/board`:
+  /// the board's own remembered stage opens there (RE534).
   LaunchDestination? takeDestination() {
     final place = _ref.read(lastPlaceProvider.notifier).takeLaunchPlace();
     if (place == null) return null;
     if (place.tab != AppTab.board) return RouteTo(place.tab.path);
-
-    _armedStageId = place.stageId;
-    _armedStageName = place.stageName;
-    if (place.cardRef == null) return RouteTo(boardLocation(place.stageId));
+    if (place.cardRef == null) return RouteTo(AppTab.board.path);
     return ResolveCard(place);
   }
 
@@ -102,7 +102,7 @@ class LaunchRestorer {
     }
     // No board after all (cleared mid-check): the Board tab's own redirect
     // takes it from there, to Choose a board.
-    if (slug == null) return router.go(boardLocation(place.stageId));
+    if (slug == null) return router.go(AppTab.board.path);
 
     switch (check) {
       case _Live(:final stageId, :final status, :final column):
@@ -114,31 +114,16 @@ class LaunchRestorer {
       case _Archived(:final stageId):
         router.go(boardLocation(stageId));
         _cardToast('$ref was archived');
+      // The card's stage is unknown: the board's own remembered stage.
       case _Deleted():
-        router.go(boardLocation(place.stageId));
+        router.go(AppTab.board.path);
         _cardToast('$ref was deleted');
       case _Unverified():
-        await _goThenPush(router, boardLocation(place.stageId), {
+        await _goThenPush(router, AppTab.board.path, {
           'ref': ref,
           'board': slug,
         });
     }
-  }
-
-  /// The stage-missing toast's text for [stageId] — only for the stage this
-  /// launch restored, only when no card toast already showed, and only once.
-  String? stageMissingMessage(int stageId) {
-    final armedId = _armedStageId;
-    final name = _armedStageName;
-    disarmStage();
-    if (armedId != stageId || name == null || _cardToasted) return null;
-    return 'The $name stage no longer exists';
-  }
-
-  /// Drops the armed stage toast — the board it was restored for was left.
-  void disarmStage() {
-    _armedStageId = null;
-    _armedStageName = null;
   }
 
   Future<_CardCheck> _check(String ref, String slug) async {
@@ -238,13 +223,4 @@ final class _Unverified extends _CardCheck {
   const _Unverified();
 }
 
-final launchRestorerProvider = Provider<LaunchRestorer>((ref) {
-  final restorer = LaunchRestorer(ref);
-  // A board change disarms the stage toast: stage ids are global, so the
-  // restored id is "missing" on any other board without anything being gone.
-  // The launch read (null → slug) is not a change of board.
-  ref.listen(currentBoardProvider.select((s) => s.slug), (prev, next) {
-    if (prev != null && prev != next) restorer.disarmStage();
-  });
-  return restorer;
-});
+final launchRestorerProvider = Provider<LaunchRestorer>(LaunchRestorer.new);

@@ -41,11 +41,12 @@ class CurrentBoard extends Notifier<CurrentBoardState> {
 
   BoardPrefs get _prefs => ref.read(boardPrefsProvider);
 
-  /// The remembered stage and card belong to the board being left (RE452).
-  /// The in-memory forget is synchronous; its Keychain write is not awaited, so
-  /// a board switch (a push tap's, say) never waits on a second Keychain item.
-  void _forgetBoardPosition() =>
-      unawaited(ref.read(lastPlaceProvider.notifier).forgetBoardPosition());
+  /// The remembered card belongs to the board being left (RE452). Its stage
+  /// stays: every board keeps its own (RE534, BoardStageMemory). The in-memory
+  /// forget is synchronous; its Keychain write is not awaited, so a board
+  /// switch (a push tap's, say) never waits on a second Keychain item.
+  void _forgetCard() =>
+      unawaited(ref.read(lastPlaceProvider.notifier).forgetCard());
 
   /// Completes once the state is [CurrentBoardState.restored] — after the
   /// launch read, or the first explicit switch/clear, whichever comes first.
@@ -68,14 +69,14 @@ class CurrentBoard extends Notifier<CurrentBoardState> {
   }
 
   /// Make [slug] the current board app-wide and remember it for next launch.
-  /// A *different* board forgets the remembered stage and card (RE452): they
-  /// belong to the board being left.
+  /// A *different* board forgets the remembered card (RE452): it belongs to
+  /// the board being left.
   Future<void> switchTo(String slug) async {
     final changed = slug != state.slug;
     _touched = true;
     state = CurrentBoardState(slug: slug, restored: true);
     _markReady();
-    if (changed) _forgetBoardPosition();
+    if (changed) _forgetCard();
     await _prefs.writeLastBoardSlug(slug);
   }
 
@@ -85,7 +86,7 @@ class CurrentBoard extends Notifier<CurrentBoardState> {
     _touched = true;
     state = const CurrentBoardState(restored: true);
     _markReady();
-    _forgetBoardPosition();
+    _forgetCard();
     await _prefs.clear();
   }
 

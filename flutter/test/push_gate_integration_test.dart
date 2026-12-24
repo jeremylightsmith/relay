@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:relay_mobile/app/router.dart';
 import 'package:relay_mobile/features/auth/auth_controller.dart';
 import 'package:relay_mobile/features/board/board_prefs.dart';
+import 'package:relay_mobile/features/board/board_stage_memory.dart';
 import 'package:relay_mobile/features/push/push_platform.dart';
 import 'package:relay_mobile/features/push/push_prefs.dart';
 import 'package:relay_mobile/features/push/push_service.dart';
@@ -40,6 +41,7 @@ Future<(ScriptedAuthController, RecordingAdapter)> pumpLaunch(
     ProviderScope(
       overrides: [
         boardPrefsProvider.overrideWithValue(InMemoryBoardPrefs('b1')),
+        boardStageStoreProvider.overrideWithValue(InMemoryBoardStageStore()),
         authProvider.overrideWith(() => auth),
         pushPlatformProvider.overrideWithValue(platform),
         pushPrefsProvider.overrideWithValue(

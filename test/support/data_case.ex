@@ -115,6 +115,8 @@ defmodule Hamaca.DataCase do
   supervisor would sever, which is what gives every engine process the test's sandbox connection
   and its instance.
 
+  Returns only once the boot task has finished, so it can never adopt a run the test starts next.
+
   Supervised under the child id `Hamaca.Runs.Supervisor`, so `stop_supervised!(Hamaca.Runs.Supervisor)`
   still stops it; use `restart_engine!/0` to bring it back under the same names.
 
@@ -192,15 +194,11 @@ defmodule Hamaca.DataCase do
   # random ones that orphan any `Process.whereis(pinned_name)` the test relies on.
   @engine_opts_key :relay_data_case_engine_opts
 
-  @doc """
-  Blocks until this test's engine boot task (`Hamaca.Runs.resume_all/0`) has finished. Call it
-  right after `start_engine!/0` in a test that starts runs itself: otherwise the boot task can
-  list a run the test inserts a moment later and adopt it in `:attach` first, so the test's own
-  `{:dispatch, job_id}` start finds the server already running and nothing is dispatched.
-  """
-  def await_engine_boot! do
-    supervisor = Keyword.fetch!(Process.get(@engine_opts_key), :name)
-
+  # Blocks until the boot task (`Hamaca.Runs.resume_all/0`) of the tree just started has finished.
+  # Otherwise, under load, it can list a run the test inserts a moment later and adopt it in
+  # `:attach` first, so the test's own `{:dispatch, job_ids}` start finds the server already
+  # running and nothing is dispatched.
+  defp await_engine_boot!(supervisor) do
     boot_task =
       Enum.find_value(Supervisor.which_children(supervisor), fn
         {:runs_boot_resume, pid, _, _} when is_pid(pid) -> pid
@@ -213,7 +211,7 @@ defmodule Hamaca.DataCase do
       receive do
         {:DOWN, ^ref, :process, ^boot_task, _reason} -> :ok
       after
-        5_000 -> raise "the engine boot task did not finish within 5s"
+        10_000 -> raise "the engine boot task did not finish within 10s"
       end
     end
 
@@ -224,14 +222,13 @@ defmodule Hamaca.DataCase do
   # that connection mid-query (the shutdown `restart_engine!/1` does) makes DBConnection tear the
   # ownership proxy down: the in-flight query fails with "client … exited", and every later query
   # — the test's own included — raises `DBConnection.OwnershipError`. So before stopping the
-  # tree, let it go idle: wait out the boot task, then drain each run server, the Listener and the
-  # RunnerReaper. Two rounds, because a run server's work emits card events the Listener then
-  # reconciles, and a reconcile can poke a run server. A no-op when the tree is already down.
+  # tree, let it go idle: drain each run server, the Listener and the RunnerReaper (the boot task
+  # already finished: `start_engine_tree!/1` waits for it). Two rounds, because a run server's
+  # work emits card events the Listener then reconciles, and a reconcile can poke a run server.
+  # A no-op when the tree is already down.
   defp quiesce_engine! do
     with opts when is_list(opts) <- Process.get(@engine_opts_key),
          sup when is_pid(sup) <- Process.whereis(Keyword.fetch!(opts, :name)) do
-      await_engine_boot!()
-
       for _round <- 1..2 do
         opts |> Keyword.fetch!(:run_supervisor) |> run_server_pids() |> Enum.each(&sync_process/1)
         opts |> Keyword.fetch!(:listener) |> sync_process()
@@ -272,9 +269,12 @@ defmodule Hamaca.DataCase do
     resolved = Keyword.merge(Process.get(@engine_opts_key, defaults), opts)
     Process.put(@engine_opts_key, resolved)
 
-    ExUnit.Callbacks.start_supervised!(
-      Supervisor.child_spec({Hamaca.Runs.Supervisor, resolved}, id: Hamaca.Runs.Supervisor)
-    )
+    supervisor =
+      ExUnit.Callbacks.start_supervised!(
+        Supervisor.child_spec({Hamaca.Runs.Supervisor, resolved}, id: Hamaca.Runs.Supervisor)
+      )
+
+    await_engine_boot!(supervisor)
   end
 
   @doc """

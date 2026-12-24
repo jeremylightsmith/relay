@@ -8,6 +8,7 @@ import '../features/auth/sign_in_screen.dart';
 import '../features/auth/splash_screen.dart';
 import '../features/auth/welcome_screen.dart';
 import '../features/board/board_screen.dart';
+import '../features/board/board_stage_memory.dart';
 import '../features/board/last_place.dart';
 import '../features/boards/choose_board_screen.dart';
 import '../features/boards/current_board.dart';
@@ -211,6 +212,12 @@ final routerProvider = Provider<GoRouter>((ref) {
     lastPlaceProvider.select((s) => s.restored),
     (_, _) => refresh.value++,
   );
+  // RE534: so does the launch read of every board's stage — the Board tab
+  // opens on it, so it must be read before any board shows.
+  ref.listen(
+    boardStageMemoryProvider.select((s) => s.restored),
+    (_, _) => refresh.value++,
+  );
 
   final router = buildRouter(
     refreshListenable: refresh,
@@ -268,8 +275,9 @@ final routerProvider = Provider<GoRouter>((ref) {
       // push permission instead (AUTH-03) — consumed once, so it doesn't fire
       // again on some later, unrelated visit to this scaffolding. Otherwise
       // reopen the remembered place (RE452) — a push tap, pending above, beats
-      // it — holding the splash until the board and the place are read and a
-      // remembered card is checked, so Needs you never flashes first.
+      // it — holding the splash until the board, the place and every board's
+      // stage (RE534) are read and a remembered card is checked, so Needs you
+      // never flashes first.
       if (atAuth || atSplash) {
         final resumed = pending.take();
         if (resumed != null) return resumed;
@@ -283,6 +291,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         final hold = atSplash ? null : splashLocation;
         if (!board.restored ||
             !ref.read(lastPlaceProvider).restored ||
+            !ref.read(boardStageMemoryProvider).restored ||
             restorer.resolving) {
           return hold;
         }

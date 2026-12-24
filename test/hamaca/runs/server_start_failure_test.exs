@@ -33,7 +33,6 @@ defmodule Hamaca.Runs.ServerStartFailureTest do
     flow = dead_end_flow(board)
     card = new_card(board, "Start my server")
     start_engine!()
-    await_engine_boot!()
     %{board: board, flow: flow, card: card, user: user}
   end
 
